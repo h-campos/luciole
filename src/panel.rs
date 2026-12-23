@@ -4,6 +4,7 @@
 use crate::agenda::Event;
 use crate::cards::Agenda;
 use crate::apps::App;
+use crate::layout::{self, Layout, Place};
 use crate::draw::{Canvas, DIM, HOT, OFF, ON, Weight::*, measure, mix};
 use crate::update::VERSION;
 use crate::settings::{City, NAMES, Settings};
@@ -11,6 +12,8 @@ use crate::{AGENDA, CLAUDE, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER}
 
 /// Les paramètres sont en largeur, avec un menu ; la présentation est en hauteur, une étape à la fois.
 const SETTINGS: (i32, i32) = (600, 488);
+/// La disposition montre tout l'écran : la fenêtre s'élargit, le menu reste où il est.
+const SPREAD: (i32, i32) = (860, 488);
 const TOUR: (i32, i32) = (440, 560);
 /// Le choix des modules est plus large : toutes les cartes y sont, à leur vraie taille.
 const WALL: (i32, i32) = (860, 560);
@@ -20,8 +23,9 @@ const CHIPS: usize = 8;
 const PITCH: f32 = 40.0;
 /// Rang de cette étape.
 pub const MODULES: usize = 1;
-/// Dernière page, après celles des cartes.
-pub const GENERAL: usize = COUNT;
+/// Les deux dernières pages, après celles des cartes.
+pub const LAYOUT: usize = COUNT;
+pub const GENERAL: usize = COUNT + 1;
 pub const SERVICES: [&str; 2] = ["Google", "Outlook"];
 
 /// Largeur du contenu, la même dans les deux fenêtres.
@@ -47,6 +51,14 @@ pub enum Action {
     City(usize),
     /// Relie un agenda, ou arrête d'attendre son lien.
     Link(usize),
+    /// Une carte de la disposition : se glisse, ou se choisit d'un clic.
+    Tile(usize),
+    /// Une ou deux colonnes pour la carte choisie.
+    Wide(bool),
+    /// Coin de l'écran : à gauche, en bas.
+    Corner(bool, bool),
+    /// Remet la disposition d'origine.
+    Reset,
     /// Ouvre une page web du guide.
     Visit(usize),
     Remove(usize),
@@ -190,6 +202,39 @@ pub enum Search {
     Failed,
 }
 
+/// Carte tenue à la souris dans la disposition.
+#[derive(Clone, Copy)]
+pub struct Drag {
+    pub card: usize,
+    /// Coin haut gauche de la carte dans la fenêtre, et sa distance à la souris.
+    at: (f32, f32),
+    hold: (f32, f32),
+    /// La souris a assez bougé pour que ce ne soit plus un clic.
+    pub moved: bool,
+}
+
+/// L'écran en réduction : sa place dans la fenêtre, sa taille et son échelle.
+struct Board {
+    x: f32,
+    y: f32,
+    size: (f32, f32),
+    k: f32,
+}
+
+fn board((w, h): (f32, f32)) -> Board {
+    let k = (636.0 / w).min(344.0 / h);
+    Board { x: (200.0 + (636.0 - w * k) / 2.0).round(), y: 56.0, size: (w * k, h * k), k }
+}
+
+/// Échelle des cartes dans la disposition, pour un écran de cette taille.
+pub fn reduction(screen: (f32, f32)) -> f32 {
+    board(screen).k
+}
+
+pub fn shown(settings: &Settings) -> [bool; COUNT] {
+    settings.hidden.map(|hidden| !hidden)
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub page: usize,
@@ -215,9 +260,48 @@ pub struct Panel {
     pub claude: bool,
     /// Étape en cours de la présentation, si elle est ouverte.
     pub tour: Option<usize>,
+    /// Carte dont la disposition montre la largeur, et celle qu'on fait glisser.
+    pub pick: usize,
+    pub drag: Option<Drag>,
+    /// Avant et après le dernier changement de largeur : revenir en arrière remet tout en place.
+    pub undo: Option<(Layout, Layout)>,
 }
 
 impl Panel {
+    /// La carte choisie, ou la première si elle est éteinte.
+    pub fn picked(&self, settings: &Settings) -> usize {
+        if settings.hidden.get(self.pick) == Some(&true) { settings.hidden.iter().position(|h| !h).unwrap_or(0) } else { self.pick }
+    }
+
+    /// Prend une carte à la souris.
+    pub fn grab(&mut self, card: usize, x: i32, y: i32, settings: &Settings, screen: (f32, f32)) {
+        let b = board(screen);
+        let places = settings.layout.arrange(shown(settings), layout::grid(screen.0, screen.1));
+        if let Some(place) = places[card] {
+            let (left, top) = settings.layout.origin(place, b.size, b.k);
+            let at = (b.x + left, b.y + top);
+            self.drag = Some(Drag { card, at, hold: (x as f32 - at.0, y as f32 - at.1), moved: false });
+        }
+    }
+
+    pub fn pull(&mut self, x: i32, y: i32) {
+        if let Some(drag) = &mut self.drag {
+            let at = (x as f32 - drag.hold.0, y as f32 - drag.hold.1);
+            if drag.moved || (at.0 - drag.at.0).hypot(at.1 - drag.at.1) > 4.0 {
+                (drag.at, drag.moved) = (at, true);
+            }
+        }
+    }
+
+    /// La disposition si on lâchait la carte maintenant.
+    pub fn dropped(&self, settings: &Settings, screen: (f32, f32)) -> Layout {
+        let layout = &settings.layout;
+        let Some(drag) = self.drag.filter(|d| d.moved) else { return layout.clone() };
+        let b = board(screen);
+        let to = layout.nearest(layout.places[drag.card].span(), (drag.at.0 - b.x, drag.at.1 - b.y), b.size, b.k);
+        layout.shift(shown(settings), layout::grid(screen.0, screen.1), drag.card, to)
+    }
+
     /// Clic dans le champ, à l'abscisse `x` de la fenêtre : le premier sélectionne tout, le suivant place le curseur.
     pub fn point(&mut self, x: i32, again: bool) {
         let left = if self.tour.is_some() { 32.0 } else { 200.0 };
@@ -237,8 +321,8 @@ impl Panel {
     }
 
     pub fn enter(&mut self, page: usize, settings: &Settings) {
-        let Self { hover, focus, keys, startup, gh, claude, tour, .. } = *self;
-        *self = Self { page, hover, focus, keys, startup, gh, claude, tour, ..Default::default() };
+        let Self { hover, focus, keys, startup, gh, claude, tour, pick, .. } = *self;
+        *self = Self { page, hover, focus, keys, startup, gh, claude, tour, pick, ..Default::default() };
         match page {
             WEATHER => self.field.set(settings.city.as_ref().map_or("", |c| &c.name)),
             GITHUB => self.field.set(&settings.github),
@@ -260,8 +344,12 @@ pub struct Facts<'a> {
     pub settings: &'a Settings,
     /// La carte de la page ouverte, telle qu'elle est sur le bureau.
     pub card: Option<Canvas>,
-    /// Toutes les cartes, pour l'étape des modules ; vide ailleurs.
+    /// Toutes les cartes, pour l'étape des modules et, en réduction, pour la disposition ; vide ailleurs.
     pub all: &'a [Canvas],
+    /// Celles qui sont sur le bureau en ce moment.
+    pub seen: [bool; COUNT],
+    /// Taille de l'écran sans la barre des tâches, à 100 %.
+    pub screen: (f32, f32),
     pub agenda: &'a Agenda,
     /// Services dont un lien est enregistré, dans l'ordre de `SERVICES`.
     pub linked: [bool; 2],
@@ -314,7 +402,7 @@ impl Sheet<'_> {
         self.c.text(detail, x, y + 34.0, 11.0, Regular, color, 0.0, max);
     }
 
-    /// Ligne à interrupteur ; toute la ligne se clique. L'interrupteur est une matrice de points dont le bloc allumé change de côté.
+    /// Ligne à interrupteur ; toute la ligne se clique.
     fn switch(&mut self, y: f32, title: &str, detail: &str, on: bool, action: Action) {
         self.label(self.left, y, WIDE - 56.0, title, detail, DIM);
         self.toggle(self.right() - 44.0, y + 11.0, on, self.hot(action));
@@ -322,16 +410,13 @@ impl Sheet<'_> {
     }
 
     fn toggle(&mut self, left: f32, top: f32, on: bool, hot: bool) {
+        // Un bouton plein qui glisse sur une piste de points : un carré de points passerait pour une poignée.
         self.c.pill(left, top, 44.0, 22.0, 7.0, if hot { HOVER } else { RAISED });
-        for i in 0..21 {
-            let (col, row) = (i % 7, i / 7);
-            let (r, color) = match if on { col >= 4 } else { col <= 2 } {
-                true if on => (2.1, ON),
-                true => (1.7, 0x77777f),
-                false => (0.8, 0x4a4a51),
-            };
-            self.c.disc(left + 7.0 + col as f32 * 5.0, top + 6.0 + row as f32 * 5.0, r, color);
+        for i in 0..12 {
+            let (x, y) = ((i % 4) as f32 * 5.0, (i / 4) as f32 * 5.0);
+            self.c.disc(left + if on { 7.0 } else { 22.0 } + x, top + 6.0 + y, if on { 1.3 } else { 0.8 }, if on { 0x9a9aa2 } else { 0x5a5a62 });
         }
+        self.c.pill(left + if on { 25.0 } else { 3.0 }, top + 3.0, 16.0, 16.0, 5.0, if on { ON } else { 0x77777f });
     }
 
     /// Bouton calé à droite sur `right` ; renvoie son bord gauche.
@@ -392,16 +477,20 @@ impl Sheet<'_> {
         if app.blocked {
             self.c.text("Coupée dans Windows", x + 36.0, y + 27.5, 10.0, Regular, DIM, 0.0, w - 42.0);
         } else {
-            self.block(x + w - 22.0, y + 12.0, on);
+            self.tick(x + w - 24.0, y + 11.0, on);
         }
         self.zone(action, x, y, w, 34.0);
     }
 
-    /// Neuf points, allumés ou éteints.
-    fn block(&mut self, x: f32, y: f32, on: bool) {
-        let (r, color) = if on { (2.1, ON) } else { (0.8, 0x5a5a62) };
-        for i in 0..9 {
-            self.c.disc(x + (i % 3) as f32 * 5.0, y + (i / 3) as f32 * 5.0, r, color);
+    /// Coche en points si c'est allumé, sinon un petit plus : de quoi l'ajouter.
+    fn tick(&mut self, x: f32, y: f32, on: bool) {
+        let (dots, r, color): (&[(i32, i32)], f32, u32) = if on {
+            (&[(0, 2), (1, 3), (2, 4), (3, 3), (4, 2), (5, 1)], 1.7, ON)
+        } else {
+            (&[(1, 2), (2, 2), (3, 2), (2, 1), (2, 3), (4, 2), (0, 2), (2, 0), (2, 4)], 1.0, 0x77777f)
+        };
+        for (col, row) in dots {
+            self.c.disc(x + *col as f32 * 2.6, y + *row as f32 * 2.6, r, color);
         }
     }
 
@@ -444,6 +533,7 @@ fn size_of(panel: &Panel) -> (i32, i32) {
     match panel.tour {
         Some(MODULES) => WALL,
         Some(_) => TOUR,
+        None if panel.page == LAYOUT => SPREAD,
         None => SETTINGS,
     }
 }
@@ -475,6 +565,9 @@ fn page(s: &mut Sheet, facts: &Facts) {
         s.c.disc(178.0, 27.0 + i as f32 * 6.0, 0.7, 0x3a3a40);
     }
     rail(s, facts);
+    if s.panel.page == LAYOUT {
+        return spread(s, facts);
+    }
     if let Some(service) = s.panel.wait {
         s.c.text(GUIDES[service].title, s.left, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
         return guide(s, service, 58.0, 72.0);
@@ -520,6 +613,83 @@ fn page(s: &mut Sheet, facts: &Facts) {
             s.rule(below + 2.0 * ROW);
             s.notes(below + 2.0 * ROW + 28.0, &[("Tes paramètres et tes liens d’agenda restent sur ce PC.", false)]);
         }
+    }
+}
+
+/// La disposition : l'écran en réduction, où les cartes se glissent, puis la largeur de l'une et le coin de toutes.
+fn spread(s: &mut Sheet, facts: &Facts) {
+    let (panel, settings, b) = (s.panel, facts.settings, board(facts.screen));
+    let (grid, shown) = (layout::grid(facts.screen.0, facts.screen.1), shown(settings));
+    let plan = panel.dropped(settings, facts.screen);
+    let places = plan.arrange(shown, grid);
+    let held = panel.drag.filter(|d| d.moved);
+    let pick = panel.picked(settings);
+    s.c.text("Disposition", s.left, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
+
+    s.c.pill(b.x - 1.0, b.y - 1.0, b.size.0 + 2.0, b.size.1 + 2.0, 10.0, OFF);
+    s.c.pill(b.x, b.y, b.size.0, b.size.1, 9.0, 0x101012);
+    let side = (148.0 * b.k).round();
+    let spot = |p: Place| {
+        let (x, y) = plan.origin(p, b.size, b.k);
+        ((b.x + x).trunc(), (b.y + y).trunc(), if p.wide { (310.0 * b.k).round() } else { side })
+    };
+    for (col, row) in (0..grid.1).flat_map(|row| (0..grid.0).map(move |col| (col, row))) {
+        let cell = Place { col, row, wide: false };
+        if !places.iter().flatten().any(|p| p.row == row && (p.col..p.col + p.span()).contains(&col)) {
+            let (x, y, _) = spot(cell);
+            s.c.disc(x + side / 2.0, y + side / 2.0, 1.4, 0x3a3a40);
+        }
+    }
+    for card in 0..COUNT {
+        let (Some(place), Some(image)) = (places[card], facts.all.get(card)) else { continue };
+        let (x, y, w) = spot(place);
+        let action = Action::Tile(card);
+        if held.is_some_and(|d| d.card == card) {
+            s.c.outline(x + 0.5, y + 0.5, w - 1.0, side - 1.0, 14.0 * b.k, HOT);
+            continue;
+        }
+        s.c.paste(image, x as i32, y as i32, if facts.seen[card] { 1.0 } else { 0.45 });
+        if held.is_none() && (card == pick || s.hot(action)) {
+            s.c.outline(x - 0.5, y - 0.5, w + 1.0, side + 1.0, 14.0 * b.k, if card == pick { ON } else { DIM });
+        }
+        s.zone(action, x, y, w, side);
+    }
+
+    // La carte choisie, puis le coin.
+    let (y, right) = (410.0, s.left + 636.0);
+    if shown.contains(&true) {
+        s.c.text(NAMES[pick], s.left, y + 18.5, 13.0, Semibold, ON, 0.0, 100.0);
+        let wide = settings.layout.places[pick].wide;
+        let mut x = s.left + 100.0;
+        for (title, two) in [("1 colonne", false), ("2 colonnes", true)] {
+            let w = (measure(title, 12.0, Semibold) + 24.0).ceil();
+            s.button(x + w, y, title, wide == two, Action::Wide(two));
+            x += w + 6.0;
+        }
+        s.notes(y + 47.0, &[("Fais glisser une carte pour la déplacer.", false), ("Quand une carte se cache, les autres se rapprochent du coin choisi.", false)]);
+    } else {
+        s.notes(y + 18.5, &[("Aucun module n’est allumé.", false)]);
+    }
+    s.c.text("Coin de l’écran", right - 180.0, y + 18.5, 12.0, Regular, DIM, 1.0, 120.0);
+    for (i, (left, bottom)) in [(true, false), (false, false), (true, true), (false, true)].into_iter().enumerate() {
+        let (x, action) = (right - 170.0 + i as f32 * 44.0, Action::Corner(left, bottom));
+        let active = (settings.layout.left, settings.layout.bottom) == (left, bottom);
+        s.c.pill(x, y, 38.0, 28.0, 8.0, if active { ON } else if s.hot(action) { HOVER } else { RAISED });
+        for dot in 0..7 * 5 {
+            let (col, row) = (dot % 7, dot / 7);
+            let here = (if left { col < 3 } else { col > 3 }) && (if bottom { row > 2 } else { row < 2 });
+            let (r, color) = if here { (1.7, if active { HOT } else { ON }) } else { (0.8, if active { 0x77777f } else { 0x5a5a62 }) };
+            s.c.disc(x + 7.0 + col as f32 * 4.0, y + 6.0 + row as f32 * 4.0, r, color);
+        }
+        s.zone(action, x - 2.0, y - 2.0, 42.0, 32.0);
+    }
+    if settings.layout != Layout::default() {
+        s.button(right, y + 36.0, "Disposition d’origine", false, Action::Reset);
+    }
+
+    if let Some((drag, image)) = held.and_then(|d| Some((d, facts.all.get(d.card)?))) {
+        s.c.paste(image, drag.at.0 as i32, drag.at.1 as i32, 1.0);
+        s.c.outline(drag.at.0.trunc() - 0.5, drag.at.1.trunc() - 0.5, image.w as f32 + 1.0, side + 1.0, 14.0 * b.k, ON);
     }
 }
 
@@ -720,13 +890,15 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
 
 /// Un écran en points : les cartes choisies à leur place, la barre des tâches, et l'icône de Luciole en orange.
 fn desktop(s: &mut Sheet, facts: &Facts) {
-    let places = crate::layout(std::array::from_fn(|card| !facts.settings.hidden[card] && (card != AGENDA || facts.linked != [false; 2])));
+    // Huit colonnes et cinq rangées de cases, de quatre points chacune.
+    let layout = &facts.settings.layout;
+    let places = layout.arrange(std::array::from_fn(|card| !facts.settings.hidden[card] && (card != AGENDA || facts.linked != [false; 2])), (8, 5));
     let (left, top, step) = (92.0, 74.0, 8.0);
     let lit = |col: i32, row: i32| {
-        places.iter().enumerate().any(|(card, place)| {
-            let Some((line, x)) = place else { return false };
-            let (from, wide) = (25 + if *x > 0 { 4 } else { 0 }, if crate::WIDTHS[card] < crate::COLUMN { 3 } else { 7 });
-            (from..from + wide).contains(&col) && (1 + line * 4..4 + line * 4).contains(&row)
+        places.iter().flatten().any(|p| {
+            let x = if layout.left { 1 + p.col * 4 } else { 33 - (p.col + p.span()) * 4 };
+            let y = if layout.bottom { 17 - p.row * 4 } else { 1 + p.row * 4 };
+            (x..x + p.span() * 4 - 1).contains(&col) && (y..y + 3).contains(&row)
         })
     };
     s.c.pill(left - 12.0, top - 12.0, 32.0 * step + 24.0, 22.0 * step + 24.0, 12.0, OFF);
@@ -755,6 +927,7 @@ fn rail(s: &mut Sheet, facts: &Facts) {
         entry(s, 60.0 + card as f32 * 34.0, name, Some(dot), s.panel.page == card, Action::Page(card));
     }
     let y = SETTINGS.1 as f32 - 48.0;
+    entry(s, y - 34.0, "Disposition", None, s.panel.page == LAYOUT, Action::Page(LAYOUT));
     entry(s, y, "Général", None, s.panel.page == GENERAL, Action::Page(GENERAL));
     let update = matches!(facts.version, Version::Ready(_));
     s.c.text(VERSION, 154.0, y + 20.5, 11.0, Regular, if update { HOT } else { DIM }, 1.0, 60.0);
@@ -963,13 +1136,13 @@ mod tests {
         let odd = Settings { hidden: [true, false, false, false, false, true, false], muted: vec!["Slack".into(), "Visual Studio Code".into()], ..base.clone() };
         let (ready, refused) = (Agenda::Ready(Vec::new(), None), Agenda::Ready(Vec::new(), Some("Outlook")));
         let sample = |page: usize| match page {
-            CLOCK => Some(cards::clock(&cards::Moment { hour: 16, minute: 5, weekday: 3, day: 23, month: 12 })),
-            WEATHER => Some(cards::weather(Some(&cards::Weather { degrees: 7, night: false, sky: cards::Sky::Partly, label: "Éclaircies", next: "pluie à 18 h".into() }), true)),
-            AGENDA => Some(cards::example(AGENDA, 872)),
-            NOTIFICATIONS => Some(cards::notifications(&[])),
-            GITHUB => Some(cards::github(None)),
-            CLAUDE => Some(cards::claude((Some(42), Some(61)))),
-            MUSIC => Some(cards::music_base(&cards::Track { title: "Rien en lecture".into(), artist: "Spotify".into(), ..Default::default() })),
+            CLOCK => Some(cards::clock(&cards::Moment { year: 2026, hour: 16, minute: 5, weekday: 3, day: 23, month: 12 }, false)),
+            WEATHER => Some(cards::example(WEATHER, 872, page == WEATHER)),
+            AGENDA => Some(cards::example(AGENDA, 872, true)),
+            NOTIFICATIONS => Some(cards::notifications(&[], true)),
+            GITHUB => Some(cards::github(None, false)),
+            CLAUDE => Some(cards::example(CLAUDE, 872, false)),
+            MUSIC => Some(cards::music_base(&cards::Track { title: "Rien en lecture".into(), artist: "Spotify".into(), ..Default::default() }, true)),
             _ => None,
         };
         let check = |name: &str, panel: &Panel, facts: Facts| {
@@ -984,9 +1157,9 @@ mod tests {
         let version = Version::Current;
         let some_app = |name: &str, blocked| App { name: name.into(), logo: crate::draw::Logo::of(name), blocked };
         let apps: Vec<App> = ["Slack", "Outlook", "WhatsApp", "mail.google.com", "Teams", "Visual Studio Code", "Outil Capture d’écran", "Spotify", "NordVPN", "Discord"].iter().map(|n| some_app(n, *n == "Discord")).collect();
-        let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872)).collect();
-        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
-        for page in 0..=GENERAL {
+        let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872, Layout::default().places[card].wide)).collect();
+        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, seen: [true; COUNT], screen: (1920.0, 1040.0), agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
+        for page in (0..=GENERAL).filter(|p| *p != LAYOUT) {
             let mut p = Panel { startup: true, gh: true, claude: true, ..Default::default() };
             p.enter(page, &base);
             check(&format!("page-{page}"), &p, facts(page, &base, &ready, [true, true], &[]));
@@ -1016,6 +1189,31 @@ mod tests {
             let caret = |p: &mut Panel, x| { p.point(x, true); (p.field.caret, p.field.all) };
             assert_eq!([caret(&mut p, x), caret(&mut p, x + measure("Ni", 13.0, Regular) as i32), caret(&mut p, x + 300)], [(0, false), (2, false), (5, false)]);
         }
+        // La disposition : telle quelle, en plein geste, puis en bas à gauche avec d'autres largeurs, sur plusieurs écrans.
+        let every = [true; COUNT];
+        let small = |settings: &Settings, screen| (0..COUNT).map(|card| cards::example(card, 872, settings.layout.places[card].wide).shrink(reduction(screen))).collect::<Vec<_>>();
+        let wide = (1920.0, 1040.0);
+        let tiles = small(&base, wide);
+        let mut p = Panel { page: LAYOUT, pick: AGENDA, hover: Some(Action::Tile(CLOCK)), ..Default::default() };
+        let mut seen = every;
+        (seen[MUSIC], seen[NOTIFICATIONS]) = (false, false);
+        check("disposition", &p, Facts { all: &tiles, seen, ..facts(LAYOUT, &base, &ready, [true, true], &[]) });
+        let b = board(wide);
+        let (x, y) = (b.x as i32 + b.size.0 as i32 - 20, b.y as i32 + 20);
+        p.grab(MUSIC, x, y, &base, wide);
+        p.pull(x + 3, y);
+        assert_eq!(p.dropped(&base, wide), base.layout, "un clic qui tremble ne déplace rien");
+        p.pull(x - 160, y + 122);
+        let moved = p.dropped(&base, wide);
+        assert_eq!((moved.places[MUSIC].col, moved.places[MUSIC].row), (3, 2));
+        check("disposition-geste", &p, Facts { all: &tiles, ..facts(LAYOUT, &base, &ready, [true, true], &[]) });
+        let grid = layout::grid(wide.0, wide.1);
+        let other = Settings { layout: [(CLOCK, true), (WEATHER, true), (MUSIC, false), (GITHUB, true), (NOTIFICATIONS, false)].into_iter().fold(base.layout.corner(every, grid, true, true), |l, (card, two)| l.resize(every, grid, card, two)), ..base.clone() };
+        for (name, screen) in [("bas", wide), ("portable", (1366.0, 728.0)), ("ultra-large", (3440.0, 1392.0)), ("debout", (1080.0, 1872.0))] {
+            check(&format!("disposition-{name}"), &Panel { page: LAYOUT, pick: CLOCK, ..Default::default() }, Facts { all: &small(&other, screen), screen, ..facts(LAYOUT, &other, &ready, [true, true], &[]) });
+        }
+        let none = Settings { hidden: every, ..Default::default() };
+        check("disposition-vide", &Panel { page: LAYOUT, ..Default::default() }, Facts { all: &tiles, ..facts(LAYOUT, &none, &ready, [true, true], &[]) });
         for service in 0..2 {
             let mut p = Panel { page: AGENDA, wait: Some(service), ..Default::default() };
             check(&format!("guide-{service}"), &p, facts(AGENDA, &base, &ready, [false; 2], &[]));
@@ -1064,7 +1262,7 @@ mod tests {
     fn clavier() {
         let p = Panel { page: CLOCK, ..Default::default() };
         let s = Settings::default();
-        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], seen: [true; COUNT], screen: (1920.0, 1040.0), agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
         let zones = view(&p, &facts).1;
         let mut at = None;
         let tour: Vec<_> = (0..4).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();
@@ -1108,5 +1306,27 @@ mod tests {
         f.erase(true);
         f.go(Move::Right);
         assert_eq!(f, Field::default());
+    }
+}
+
+#[cfg(test)]
+mod cost {
+    use super::*;
+
+    /// Coût d'un mouvement de souris dans la disposition : `cargo test --release -- --ignored --nocapture geste`.
+    #[test]
+    #[ignore]
+    fn geste() {
+        let (settings, screen) = (Settings::default(), (1920.0, 1032.0));
+        let tiles: Vec<Canvas> = (0..COUNT).map(|c| crate::cards::example(c, 872, settings.layout.places[c].wide).shrink(reduction(screen))).collect();
+        let facts = Facts { version: &Version::Current, apps: None, settings: &settings, card: None, all: &tiles, seen: [true; COUNT], screen, agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
+        let mut p = Panel { page: LAYOUT, ..Default::default() };
+        p.grab(MUSIC, 760, 70, &settings, screen);
+        let start = std::time::Instant::now();
+        for i in 0..100 {
+            p.pull(700 - i, 100 + i);
+            assert!(!view(&p, &facts).0.px.is_empty());
+        }
+        println!("{:.2} ms par mouvement", start.elapsed().as_secs_f32() * 10.0);
     }
 }

@@ -25,9 +25,9 @@ const FALLBACK: [&str; 6] = ["segoeui.ttf", "seguisym.ttf", "YuGothM.ttc", "msyh
 /// Logo d'une application, en 15 x 15 points.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub enum Logo {
-    /// Pas de logo connu : un petit carré de points.
+    /// Pas de logo connu : une petite fenêtre.
     #[default]
-    Dots,
+    Unknown,
     /// Dessiné pour Luciole, dans l'ordre de `LOGOS`.
     Known(usize),
     /// Tiré de l'icône de l'application.
@@ -37,7 +37,7 @@ pub enum Logo {
 impl Logo {
     pub fn of(name: &str) -> Self {
         let name = name.to_lowercase();
-        ["discord", "slack", "teams"].iter().position(|known| name.contains(known)).map_or(Self::Dots, Self::Known)
+        ["discord", "slack", "teams"].iter().position(|known| name.contains(known)).map_or(Self::Unknown, Self::Known)
     }
 }
 
@@ -85,6 +85,17 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(16) | ch(8) | ch(0)
 }
 
+/// Couleur moyenne d'un carré de la pochette.
+fn average(cells: &[u32], x: i32, y: i32, side: i32) -> u32 {
+    let mut sum = [0u32; 4];
+    for (cx, cy) in (0..side * side).map(|i| (x + i % side, y + i / side)).filter(|(cx, cy)| *cx < 41 && *cy < 41) {
+        let color = cells[(cy * 41 + cx) as usize];
+        (0..3).for_each(|i| sum[i] += color >> (i * 8) & 255);
+        sum[3] += 1;
+    }
+    (0..3).map(|i| (sum[i] / sum[3].max(1)) << (i * 8)).sum()
+}
+
 impl Canvas {
     /// Une carte vide : fond noir, liseré d'un pixel, coins transparents.
     pub fn card(w: i32, h: i32) -> Self {
@@ -112,7 +123,7 @@ impl Canvas {
     fn blend(&mut self, x: i32, y: i32, color: u32, cover: f32) {
         if cover > 0.0 && x >= 0 && y >= 0 && x < self.pw && y < self.ph {
             let p = &mut self.px[(y * self.pw + x) as usize];
-            *p = *p & 0xff00_0000 | mix(*p, color, cover.min(1.0));
+            *p = *p & 0xff00_0000 | if cover >= 1.0 { color } else { mix(*p, color, cover) };
         }
     }
 
@@ -145,8 +156,19 @@ impl Canvas {
 
     pub fn pill(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
         let k = self.scale;
+        // Entre les coins, une rangée est pleine d'un bord à l'autre : elle se remplit d'un coup.
+        let flat = ((y + r) * k + 1.0).ceil() as i32..((y + h - r) * k - 1.0).floor() as i32;
+        let full = ((x * k + 2.0).ceil() as i32).max(0)..(((x + w) * k - 2.0).floor() as i32).min(self.pw);
         for py in (y * k).floor() as i32..((y + h) * k).ceil() as i32 {
+            let skip = flat.contains(&py) && (0..self.ph).contains(&py) && full.start < full.end;
+            if skip {
+                let line = (py * self.pw) as usize;
+                self.px[line + full.start as usize..line + full.end as usize].iter_mut().for_each(|p| *p = *p & 0xff00_0000 | color);
+            }
             for px in (x * k).floor() as i32..((x + w) * k).ceil() as i32 {
+                if skip && full.contains(&px) {
+                    continue;
+                }
                 let inside = |dx: f32, dy: f32| rounded((px as f32 + dx) / k, (py as f32 + dy) / k, x, y, w, h, r);
                 // Loin du bord, tout le pixel est dedans : inutile de l'échantillonner.
                 let hits = if inside(0.5, 0.5) * k < -1.0 { 16 } else { (0..16).filter(|i| inside((i % 4) as f32 / 4.0 + 0.125, (i / 4) as f32 / 4.0 + 0.125) <= 0.0).count() };
@@ -157,7 +179,17 @@ impl Canvas {
 
     /// Contour d'un pixel et demi.
     pub fn outline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
-        self.fill(x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0, color, |px, py| rounded(px, py, x, y, w, h, r).abs() <= 0.75);
+        let k = self.scale;
+        for py in ((y - 1.0) * k).floor() as i32..((y + h + 1.0) * k).ceil() as i32 {
+            for px in ((x - 1.0) * k).floor() as i32..((x + w + 1.0) * k).ceil() as i32 {
+                let far = |dx: f32, dy: f32| rounded((px as f32 + dx) / k, (py as f32 + dy) / k, x, y, w, h, r).abs();
+                // Loin du trait, inutile d'échantillonner le pixel.
+                if (far(0.5, 0.5) - 0.75) * k < 1.0 {
+                    let hits = (0..16).filter(|i| far((i % 4) as f32 / 4.0 + 0.125, (i / 4) as f32 / 4.0 + 0.125) <= 0.75).count();
+                    self.blend(px, py, color, hits as f32 / 16.0);
+                }
+            }
+        }
     }
 
     /// Pose une image par-dessus, plus ou moins estompée.
@@ -179,6 +211,26 @@ impl Canvas {
         }
     }
 
+    /// La même image en plus petit, chaque pixel étant la moyenne de ceux qu'il remplace.
+    pub fn shrink(&self, k: f32) -> Self {
+        let small = |v: i32| ((v as f32 * k).round() as i32).max(1);
+        let (pw, ph) = (small(self.pw), small(self.ph));
+        let mut px = Vec::with_capacity((pw * ph) as usize);
+        for i in 0..pw * ph {
+            let range = |at: i32, small: i32, full: i32| (at * full / small)..((at + 1) * full / small).max(at * full / small + 1);
+            let (mut sum, mut n) = ([0u32; 4], 0);
+            for y in range(i / pw, ph, self.ph) {
+                for x in range(i % pw, pw, self.pw) {
+                    let p = self.px[(y * self.pw + x) as usize];
+                    (0..4).for_each(|c| sum[c] += p >> (c * 8) & 255);
+                    n += 1;
+                }
+            }
+            px.push((0..4).map(|c| (sum[c] / n) << (c * 8)).sum());
+        }
+        Self { w: small(self.w), scale: self.scale, pw, ph, px }
+    }
+
     /// Haut-parleur de 14 px dont le coin haut gauche est en (`x`, `y`).
     pub fn speaker(&mut self, x: f32, y: f32, color: u32) {
         self.fill(x, y, x + 14.0, y + 14.0, color, |px, py| {
@@ -194,7 +246,7 @@ impl Canvas {
         let mask = match logo {
             Logo::Known(n) => Some(&LOGOS[n * 225..][..225]),
             Logo::Icon(mask) => Some(&mask[..]),
-            Logo::Dots => None,
+            Logo::Unknown => None,
         };
         match mask {
             Some(mask) => {
@@ -209,31 +261,40 @@ impl Canvas {
                     self.blend(left + i % side, top + i / side, color, line(r) * (1.0 - fy) + line(r + 1) * fy);
                 }
             }
-            // Application sans logo connu : un petit carré de points.
-            None => (0..9).for_each(|i| self.disc((x + 3 + i % 3 * 5) as f32 - 0.5, (y + 3 + i / 3 * 5) as f32 - 0.5, 1.6, color)),
+            // Application sans logo connu : une petite fenêtre.
+            None => {
+                let (x, y) = (x as f32, y as f32);
+                self.outline(x + 1.5, y + 2.0, 12.0, 11.0, 3.0, color);
+                self.rect(x + 1.5, y + 4.6, 12.0, 1.5, color);
+            }
         }
     }
 
-    /// Pochette en panneau de points : 41 x 41 cellules de 2 px tous les 3 px, coins arrondis.
-    pub fn cover(&mut self, x: i32, y: i32, cells: Option<&[u32]>) {
-        self.pill(x as f32, y as f32, 122.0, 122.0, INNER, 0x101012);
+    /// Pochette en panneau de points : `n` x `n` cellules de 2 px tous les 3 px, coins arrondis. L'image, elle, en compte 41 x 41.
+    pub fn cover(&mut self, x: i32, y: i32, n: i32, cells: Option<&[u32]>) {
+        let size = (n * 3 - 1) as f32;
+        self.pill(x as f32, y as f32, size, size, INNER, 0x101012);
         let Some(cells) = cells else {
-            for i in 0..400 {
-                let (cx, cy) = (i % 20, i / 20);
-                let d = (cx as f32 - 9.5).hypot(cy as f32 - 9.5);
-                let (r, c) = if d < 9.0 && d > 2.0 { (1.3, 0x4a4a51) } else { (0.7, OFF) };
+            let dots = n * 3 / 6;
+            let middle = (dots - 1) as f32 / 2.0;
+            for i in 0..dots * dots {
+                let (cx, cy) = (i % dots, i / dots);
+                let d = (cx as f32 - middle).hypot(cy as f32 - middle) / middle;
+                let (r, c) = if d < 0.95 && d > 0.21 { (1.3, 0x4a4a51) } else { (0.7, OFF) };
                 self.disc((x + 4 + cx * 6) as f32, (y + 4 + cy * 6) as f32, r, c);
             }
             return;
         };
         let k = self.scale;
-        for (i, &color) in cells.iter().enumerate() {
-            let (left, top) = ((x + i as i32 % 41 * 3) as f32 * k, (y + i as i32 / 41 * 3) as f32 * k);
+        for i in 0..n * n {
+            let (col, row) = (i % n, i / n);
+            let color = if n == 41 { cells[i as usize] } else { average(cells, col * 41 / n, row * 41 / n, 41 / n + 1) };
+            let (left, top) = ((x + col * 3) as f32 * k, (y + row * 3) as f32 * k);
             // Part du pixel `p` couverte par une cellule de deux px qui commence en `from`.
             let part = |p: i32, from: f32| ((p + 1) as f32).min(from + 2.0 * k) - (p as f32).max(from);
             for py in top.floor() as i32..(top + 2.0 * k).ceil() as i32 {
                 for px in left.floor() as i32..(left + 2.0 * k).ceil() as i32 {
-                    let d = k * rounded((px as f32 + 0.5) / k, (py as f32 + 0.5) / k, x as f32, y as f32, 122.0, 122.0, INNER);
+                    let d = k * rounded((px as f32 + 0.5) / k, (py as f32 + 0.5) / k, x as f32, y as f32, size, size, INNER);
                     self.blend(px, py, color, part(px, left) * part(py, top) * (0.5 - d).clamp(0.0, 1.0));
                 }
             }

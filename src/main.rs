@@ -8,6 +8,7 @@ mod cards;
 mod draw;
 mod feeds;
 mod http;
+mod layout;
 mod media;
 mod origin;
 mod panel;
@@ -41,12 +42,11 @@ use cards::{Agenda, GitHub, Group, Hit, Moment, Track, Weather};
 use draw::Canvas;
 use feeds::Ask;
 use media::Event;
-use panel::{Action, Facts, GENERAL, Move, Panel, Search, Version, Zone};
+use panel::{Action, Facts, GENERAL, LAYOUT, Move, Panel, Search, Version, Zone};
 use settings::{City, Settings};
 use usage::Usage;
 
 const MARGIN: i32 = 14;
-const COLUMN: i32 = 310;
 const MUSIC: usize = 0;
 const CLOCK: usize = 1;
 const WEATHER: usize = 2;
@@ -55,8 +55,7 @@ const NOTIFICATIONS: usize = 4;
 const GITHUB: usize = 5;
 const CLAUDE: usize = 6;
 const COUNT: usize = 7;
-/// Largeur de chaque carte ; elles font toutes 148 de haut.
-const WIDTHS: [i32; COUNT] = [COLUMN, 148, 148, COLUMN, COLUMN, 148, 148];
+/// D'une case à la suivante : une carte fait 148 de haut, et 148 ou 310 de large.
 const STEP: i32 = 148 + MARGIN;
 /// Une musique en pause reste affichée cinq minutes, le temps de pouvoir la relancer.
 const LINGER: i64 = 5 * 60_000;
@@ -308,9 +307,9 @@ fn create_cards() -> Result<[HWND; COUNT]> {
         let desktop = FindWindowW(w!("Progman"), None).ok();
         let instance = GetModuleHandleW(None)?;
         let mut cards = [HWND::default(); COUNT];
-        for (card, width) in cards.iter_mut().zip(WIDTHS) {
+        for card in &mut cards {
             let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            *card = CreateWindowExW(style, CLASS, CLASS, WS_POPUP, 0, 0, width, 148, desktop, None, Some(instance.into()), None)?;
+            *card = CreateWindowExW(style, CLASS, CLASS, WS_POPUP, 0, 0, 148, 148, desktop, None, Some(instance.into()), None)?;
         }
         Ok(cards)
     }
@@ -378,30 +377,16 @@ fn work_area() -> RECT {
     area
 }
 
+/// Ses dimensions, ramenées à un affichage à 100 %.
+fn screen() -> (f32, f32) {
+    let (area, k) = (work_area(), draw::scale());
+    ((area.right - area.left) as f32 / k, (area.bottom - area.top) as f32 / k)
+}
+
 /// Position de la souris dans une fenêtre, ramenée aux dimensions du dessin.
 fn mouse(lp: LPARAM) -> (i32, i32) {
     let real = |v: i16| (v as f32 / draw::scale()).floor() as i32;
     (real(lp.0 as i16), real((lp.0 >> 16) as i16))
-}
-
-/// Rangée et abscisse des cartes visibles, sans trou : les petites vont par deux, et une petite seule se cale à droite.
-fn layout(visible: [bool; COUNT]) -> [Option<(i32, i32)>; COUNT] {
-    let mut places = [None; COUNT];
-    let mut row = 0;
-    for card in 0..COUNT {
-        if !visible[card] || places[card].is_some() {
-            continue;
-        }
-        places[card] = Some((row, 0));
-        if WIDTHS[card] < COLUMN {
-            match (card + 1..COUNT).find(|c| visible[*c] && WIDTHS[*c] < COLUMN) {
-                Some(mate) => places[mate] = Some((row, COLUMN - WIDTHS[mate])),
-                None => places[card] = Some((row, COLUMN - WIDTHS[card])),
-            }
-        }
-        row += 1;
-    }
-    places
 }
 
 /// Remet une image à Windows, qui la conserve : aucun tampon ne reste de notre côté.
@@ -424,13 +409,12 @@ fn present(window: HWND, image: &Canvas) {
 
 impl App {
     fn show_all(&mut self) {
-        if draw::set_scale(screen_scale()) {
-            if self.music.is_some() {
-                self.music = self.track.as_ref().map(cards::music_base);
-            }
-            if let Some(p) = &mut self.panel {
-                p.wall.clear();
-            }
+        let scaled = draw::set_scale(screen_scale());
+        if self.music.as_ref().is_some_and(|m| scaled || (m.w > 148) != self.wide(MUSIC)) {
+            self.music = self.track.as_ref().map(|t| cards::music_base(t, self.wide(MUSIC)));
+        }
+        if let Some(p) = self.panel.as_mut().filter(|p| scaled || p.state.page == LAYOUT) {
+            p.wall.clear();
         }
         self.tick_minute();
         self.tick_second();
@@ -450,30 +434,35 @@ impl App {
             }
     }
 
+    fn wide(&self, card: usize) -> bool {
+        self.settings.layout.places[card].wide
+    }
+
     /// Dessin d'une carte à cet instant. Celles qui se cachent faute de contenu ont aussi un dessin, pour les paramètres.
-    fn image(&self, card: usize) -> Canvas {
+    fn image(&self, card: usize, wide: bool) -> Canvas {
         match card {
             MUSIC => match (&self.music, &self.track) {
-                (Some(base), Some(t)) => cards::music(base, t, now_ms()),
+                (Some(base), Some(t)) if (base.w > 148) == wide => cards::music(base, t, now_ms()),
+                (Some(_), Some(t)) => cards::music(&cards::music_base(t, wide), t, now_ms()),
                 _ => {
                     let nothing = Track { title: "Rien en lecture".into(), artist: "Spotify".into(), ..Default::default() };
-                    cards::music(&cards::music_base(&nothing), &nothing, 0)
+                    cards::music(&cards::music_base(&nothing, wide), &nothing, 0)
                 }
             },
             CLOCK => {
                 let t = unsafe { GetLocalTime() };
-                cards::clock(&Moment { hour: t.wHour, minute: t.wMinute, weekday: t.wDayOfWeek, day: t.wDay, month: t.wMonth })
+                cards::clock(&Moment { year: t.wYear, hour: t.wHour, minute: t.wMinute, weekday: t.wDayOfWeek, day: t.wDay, month: t.wMonth }, wide)
             }
-            WEATHER => cards::weather(self.weather.as_ref(), self.settings.city.is_some()),
-            AGENDA => cards::agenda(&self.agenda, local_minutes()),
-            NOTIFICATIONS => cards::notifications(&self.groups),
-            GITHUB => cards::github(self.github.as_ref()),
-            _ => cards::claude(self.percents),
+            WEATHER => cards::weather(self.weather.as_ref(), self.settings.city.is_some(), wide),
+            AGENDA => cards::agenda(&self.agenda, local_minutes(), wide),
+            NOTIFICATIONS => cards::notifications(&self.groups, wide),
+            GITHUB => cards::github(self.github.as_ref(), wide),
+            _ => cards::claude(&self.usage, local_minutes(), wide),
         }
     }
 
     /// La carte telle qu'elle sera sur le bureau : la vraie si elle a déjà ses informations, sinon un exemple.
-    fn preview(&self, card: usize) -> Canvas {
+    fn preview(&self, card: usize, wide: bool) -> Canvas {
         let real = match card {
             MUSIC => self.music.is_some(),
             WEATHER => self.weather.is_some(),
@@ -483,13 +472,21 @@ impl App {
             CLAUDE => self.percents != (None, None),
             _ => true,
         };
-        if real { self.image(card) } else { cards::example(card, local_minutes()) }
+        if real { self.image(card, wide) } else { cards::example(card, local_minutes(), wide) }
+    }
+
+    /// La même, telle que la fenêtre la montre : à sa taille d'origine dans la présentation, en réduction dans la disposition.
+    fn tile(&self, card: usize) -> Canvas {
+        match &self.panel {
+            Some(p) if p.state.page == LAYOUT => self.preview(card, self.wide(card)).shrink(panel::reduction(screen())),
+            _ => self.preview(card, layout::Layout::default().places[card].wide),
+        }
     }
 
     /// Redessine une carte, et la fenêtre des paramètres si elle en montre l'aperçu.
     fn show(&self, card: usize) {
         if self.visible(card) {
-            present(self.cards[card], &self.image(card));
+            present(self.cards[card], &self.image(card, self.wide(card)));
         }
     }
 
@@ -497,7 +494,7 @@ impl App {
         self.show(card);
         let Some(p) = &self.panel else { return };
         if p.wall.len() > card {
-            let image = self.preview(card);
+            let image = self.tile(card);
             if let Some(p) = &mut self.panel {
                 p.wall[card] = image;
             }
@@ -507,18 +504,15 @@ impl App {
         }
     }
 
-    /// Place les cartes en haut à droite, sans trou pour celles qui sont cachées, tout en bas de la pile de fenêtres.
-    /// Sur un petit écran, celles qui ne tiennent pas en hauteur forment une autre colonne à gauche.
+    /// Met chaque carte à sa place, sans trou pour celles qui sont cachées, tout en bas de la pile de fenêtres.
     fn arrange(&self) {
-        let area = work_area();
-        for (window, place) in self.cards.iter().zip(layout(std::array::from_fn(|card| self.visible(card)))) {
-            let (row, x) = place.unwrap_or_default();
-            let k = draw::scale();
-            let real = |v: i32| (v as f32 * k).round() as i32;
-            let fit = ((area.bottom - area.top - real(MARGIN)) / real(STEP)).max(1);
-            let (column, row) = (row / fit, row % fit);
+        let (area, size, layout) = (work_area(), screen(), &self.settings.layout);
+        let real = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+        let places = layout.arrange(std::array::from_fn(|card| self.visible(card)), layout::grid(size.0, size.1));
+        for (window, place) in self.cards.iter().zip(places) {
+            let (x, y) = place.map_or((0.0, 0.0), |p| layout.origin(p, real, draw::scale()));
             let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | if place.is_some() { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-            unsafe { _ = SetWindowPos(*window, Some(HWND_BOTTOM), area.right - real((column + 1) * (MARGIN + COLUMN) - x), area.top + real(MARGIN + row * STEP), 0, 0, flags) };
+            unsafe { _ = SetWindowPos(*window, Some(HWND_BOTTOM), area.left + x as i32, area.top + y as i32, 0, 0, flags) };
         }
     }
 
@@ -639,8 +633,12 @@ impl App {
                 }
             }
             News::Usage(usage) => {
-                self.usage = usage;
-                self.show_claude();
+                // Les heures de remise à zéro se voient aussi, sur une carte large.
+                if usage != self.usage {
+                    self.usage = usage;
+                    self.percents = cards::usage_now(&self.usage, local_minutes());
+                    self.update(CLAUDE);
+                }
             }
             News::Apps(list) => {
                 if let Some(p) = &mut self.panel {
@@ -684,7 +682,7 @@ impl App {
     /// Après un changement de morceau, d'état ou de volume : redessine la carte, la montre ou la cache.
     fn update_music(&mut self) {
         let (was, now) = (self.visible(MUSIC), now_ms());
-        self.music = self.track.as_ref().filter(|t| t.playing || now - self.played < LINGER).map(cards::music_base);
+        self.music = self.track.as_ref().filter(|t| t.playing || now - self.played < LINGER).map(|t| cards::music_base(t, self.wide(MUSIC)));
         self.show_music();
         if was != self.visible(MUSIC) {
             self.arrange();
@@ -718,7 +716,7 @@ impl App {
 
     fn clickable(&self, card: usize, x: i32, y: i32) -> bool {
         match card {
-            MUSIC => cards::music_hit(x, y).is_some(),
+            MUSIC => cards::music_hit(x, y, self.wide(MUSIC)).is_some(),
             NOTIFICATIONS => cards::notification_hit(y).is_some_and(|i| i < self.groups.len()),
             WEATHER => self.settings.city.is_none(),
             AGENDA | GITHUB | CLAUDE => true,
@@ -729,7 +727,7 @@ impl App {
     fn click(&mut self, card: usize, x: i32, y: i32) {
         match card {
             MUSIC => {
-                if let Some(hit) = cards::music_hit(x, y) {
+                if let Some(hit) = cards::music_hit(x, y, self.wide(MUSIC)) {
                     self.click_music(hit);
                 }
             }
@@ -737,7 +735,7 @@ impl App {
             // L'agenda du rendez-vous cliqué, ou à défaut le premier relié.
             AGENDA => match &self.agenda {
                 Agenda::Ready(_, Some(_)) => self.open_panel(AGENDA),
-                state => open(cards::agenda_hit(state, local_minutes(), y).unwrap_or_else(|| feeds::saved_links().first().map_or(agenda::Event::GOOGLE, |(_, link)| feeds::home(link)))),
+                state => open(cards::agenda_hit(state, local_minutes(), y, self.wide(AGENDA)).unwrap_or_else(|| feeds::saved_links().first().map_or(agenda::Event::GOOGLE, |(_, link)| feeds::home(link)))),
             },
             NOTIFICATIONS => {
                 if let Some(group) = cards::notification_hit(y).and_then(|i| self.groups.get(i)) {
@@ -809,10 +807,11 @@ impl App {
 
     fn draw_panel(&mut self) {
         let Some(p) = &self.panel else { return };
-        let wall = match p.state.tour {
-            Some(panel::MODULES) if p.wall.is_empty() => Some((0..COUNT).map(|card| self.preview(card)).collect()),
-            Some(panel::MODULES) => None,
-            _ => Some(Vec::new()),
+        let all = p.state.tour == Some(panel::MODULES) || p.state.page == LAYOUT;
+        let wall = match all {
+            true if p.wall.is_empty() => Some((0..COUNT).map(|card| self.tile(card)).collect()),
+            true => None,
+            false => Some(Vec::new()),
         };
         if let (Some(p), Some(wall)) = (&mut self.panel, wall) {
             p.wall = wall;
@@ -822,8 +821,10 @@ impl App {
         let links = feeds::saved_links();
         let facts = Facts {
             settings: &self.settings,
-            card: (page < COUNT).then(|| self.image(page)),
+            card: (page < COUNT).then(|| self.image(page, self.wide(page))),
             all: &p.wall,
+            seen: std::array::from_fn(|card| self.visible(card)),
+            screen: screen(),
             agenda: &self.agenda,
             linked: panel::SERVICES.map(|service| links.iter().any(|(s, _)| *s == service)),
             login: self.github.as_ref().map(|g| g.login.as_str()),
@@ -835,10 +836,12 @@ impl App {
         let mut old = RECT::default();
         unsafe { _ = GetWindowRect(p.window, &mut old) };
         present(p.window, &image);
-        // Les paramètres et la présentation n'ont pas la même taille : le centre reste en place.
+        // Les paramètres et la présentation n'ont pas la même taille : le centre reste en place. Entre deux pages de paramètres, c'est le menu.
         if (old.right - old.left, old.bottom - old.top) != (image.pw, image.ph) {
             let area = work_area();
-            let (x, y) = ((old.left + old.right - image.pw) / 2, ((old.top + old.bottom - image.ph) / 2).min(area.bottom - image.ph).max(area.top));
+            let menu = p.state.tour.is_none() && old.bottom - old.top == image.ph;
+            let x = if menu { old.left.min(area.right - image.pw).max(area.left) } else { (old.left + old.right - image.pw) / 2 };
+            let y = ((old.top + old.bottom - image.ph) / 2).min(area.bottom - image.ph).max(area.top);
             let title = if p.state.tour.is_some() { w!("Bienvenue dans Luciole") } else { w!("Paramètres de Luciole") };
             unsafe {
                 _ = SetWindowPos(p.window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -848,6 +851,18 @@ impl App {
         if let Some(p) = &mut self.panel {
             p.zones = zones;
         }
+    }
+
+    /// La souris bouge ou se relâche en tenant une carte de la disposition.
+    fn drag(&mut self, x: i32, y: i32, end: bool) {
+        let Some(p) = self.panel.as_mut().filter(|p| p.state.drag.is_some()) else { return };
+        p.state.pull(x, y);
+        if end {
+            let layout = p.state.dropped(&self.settings, screen());
+            p.state.drag = None;
+            self.change(|s| s.layout = layout);
+        }
+        self.draw_panel();
     }
 
     /// Enregistre un changement, prévient les relevés et remet le bureau en ordre.
@@ -916,6 +931,31 @@ impl App {
                 Some(link) => self.linked(link),
                 None => (p.wait, p.note) = (Some(service), None),
             },
+            Action::Tile(card) => p.pick = card,
+            Action::Wide(wide) => {
+                let (size, shown) = (screen(), panel::shown(&self.settings));
+                let grid = layout::grid(size.0, size.1);
+                let (card, now) = (p.picked(&self.settings), &self.settings.layout);
+                if now.places[card].wide != wide {
+                    // Revenir aussitôt en arrière remet aussi les autres cartes où elles étaient.
+                    let new = match p.undo.take() {
+                        Some((before, after)) if after == *now && before.places[card].wide == wide => before,
+                        _ => now.resize(shown, grid, card, wide),
+                    };
+                    p.undo = Some((now.clone(), new.clone()));
+                    self.change(|s| s.layout = new);
+                }
+            }
+            Action::Corner(left, bottom) => {
+                let (size, shown) = (screen(), panel::shown(&self.settings));
+                let grid = layout::grid(size.0, size.1);
+                let new = self.settings.layout.corner(shown, grid, left, bottom);
+                self.change(|s| s.layout = new);
+            }
+            Action::Reset => {
+                p.focus = None;
+                self.change(|s| s.layout = Default::default());
+            }
             Action::Visit(site) => open(panel::site(p.wait.unwrap_or_default(), site)),
             // Retrouver un lien prend du temps : on demande un second clic.
             Action::Remove(service) if confirmed != Some(service) => p.confirm = Some(service),
@@ -974,7 +1014,20 @@ impl App {
         let p = &mut open.state;
         let typing = p.focus == Some(Action::Field);
         match (key, p.focus) {
+            (VK_ESCAPE, _) if p.drag.take().is_some() => {}
             (VK_ESCAPE, _) => return self.close_panel(),
+            // Les flèches déplacent d'une case la carte choisie au clavier.
+            (VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN, Some(Action::Tile(card))) => {
+                p.pick = card;
+                let (layout, size) = (&self.settings.layout, screen());
+                let (shown, grid) = (panel::shown(&self.settings), layout::grid(size.0, size.1));
+                let Some(place) = layout.arrange(shown, grid)[card] else { return };
+                let toward = |low, high| i32::from(key == high) - i32::from(key == low);
+                let (dx, dy) = (toward(VK_LEFT, VK_RIGHT), toward(VK_UP, VK_DOWN));
+                let to = (place.col + if layout.left { dx } else { -dx }, place.row + if layout.bottom { -dy } else { dy });
+                let layout = layout.shift(shown, grid, card, to);
+                self.change(|s| s.layout = layout);
+            }
             (VK_TAB, _) => {
                 p.focus = panel::next(&open.zones, p.page, p.focus, shift);
                 p.field.all = p.focus == Some(Action::Field);
@@ -1169,11 +1222,27 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             with_app(|a| free = y < 56 && over(a, x, y).is_none());
             return LRESULT(if free { HTCAPTION } else { HTCLIENT } as isize);
         }
+        WM_MOUSEMOVE if unsafe { GetCapture() } == hwnd => with_app(|a| a.drag(x, y, false)),
+        WM_LBUTTONUP if unsafe { GetCapture() } == hwnd => {
+            with_app(|a| a.drag(x, y, true));
+            unsafe { _ = ReleaseCapture() };
+        }
+        // Une autre fenêtre a pris la souris : la carte tenue revient à sa place.
+        WM_CAPTURECHANGED => with_app(|a| {
+            if a.panel.as_mut().is_some_and(|p| p.state.drag.take().is_some()) {
+                a.draw_panel();
+            }
+        }),
         WM_MOUSEMOVE => with_app(|a| {
             let action = over(a, x, y);
             unsafe {
                 if let Some(action) = action {
-                    SetCursor(LoadCursorW(None, if action == Action::Field { IDC_IBEAM } else { IDC_HAND }).ok());
+                    let shape = match action {
+                        Action::Field => IDC_IBEAM,
+                        Action::Tile(_) => IDC_SIZEALL,
+                        _ => IDC_HAND,
+                    };
+                    SetCursor(LoadCursorW(None, shape).ok());
                 }
                 let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 _ = TrackMouseEvent(&mut track);
@@ -1193,6 +1262,10 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             match action {
                 Some(action) => a.act(action),
                 None => a.draw_panel(),
+            }
+            if let (Some(Action::Tile(card)), Some(p)) = (action, &mut a.panel) {
+                p.state.grab(card, x, y, &a.settings, screen());
+                unsafe { SetCapture(hwnd) };
             }
             a.blink(false, false);
         }),
@@ -1254,21 +1327,4 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disposition() {
-        let all = [true; COUNT];
-        assert_eq!(layout(all), [Some((0, 0)), Some((1, 0)), Some((1, 162)), Some((2, 0)), Some((3, 0)), Some((4, 0)), Some((4, 162))]);
-        let without = |hidden: &[usize]| layout(std::array::from_fn(|c| !hidden.contains(&c)));
-        // Sans l'heure ni Claude, la météo et GitHub partagent une rangée.
-        assert_eq!(without(&[MUSIC, CLOCK, CLAUDE]), [None, None, Some((0, 0)), Some((1, 0)), Some((2, 0)), Some((0, 162)), None]);
-        // Une petite carte seule reste contre le bord de l'écran.
-        assert_eq!(without(&[CLOCK, GITHUB, CLAUDE])[WEATHER], Some((1, 162)));
-        assert_eq!(layout([false; COUNT]), [None; COUNT]);
-    }
 }

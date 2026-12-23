@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 1.6.0
+
+- **Disposition** : une nouvelle page des paramètres montre ton écran en réduction. Fais glisser les cartes pour les mettre dans l’ordre et à l’endroit que tu veux, et choisis le coin de l’écran où vit Luciole.
+- **Une ou deux colonnes** : chaque carte existe maintenant dans les deux largeurs. En grand, l’heure montre le mois, la météo les prochaines heures, GitHub six mois, et Claude l’heure où tes limites repartent de zéro.
+- **Interrupteurs plus clairs** : les carrés de points, qui ressemblaient à des poignées, laissent la place à une coche et à un vrai bouton.
+
 ## 1.5.0
 
 - **Guide des agendas** : « Relier » montre maintenant, étape par étape et avec des dessins, où copier le lien de ton agenda Google ou Outlook. Luciole prévient si ce n’est pas le bon lien.

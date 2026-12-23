@@ -1,9 +1,10 @@
 //! Paramètres choisis dans la fenêtre, gardés dans un petit fichier lisible : `%LOCALAPPDATA%\Luciole\parametres.txt`.
 //! Les liens d'agenda restent à part, dans `agenda.txt`.
 
+use crate::layout::Layout;
 use crate::{COUNT, data_dir};
 
-/// Nom de chaque carte, dans l'ordre de `LAYOUT` ; sert aussi dans le fichier.
+/// Nom de chaque carte, dans l'ordre de leurs numéros ; sert aussi dans le fichier.
 pub const NAMES: [&str; COUNT] = ["Musique", "Heure", "Météo", "Agenda", "Notifications", "GitHub", "Claude"];
 
 #[derive(Clone, PartialEq, Debug)]
@@ -17,6 +18,8 @@ pub struct City {
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Settings {
     pub hidden: [bool; COUNT],
+    /// Où est chaque carte, et dans quel coin de l'écran.
+    pub layout: Layout,
     /// Applications et sites dont les notifications ne sont pas montrées, par leur nom.
     pub muted: Vec<String>,
     /// Aucune tant qu'elle n'est pas choisie.
@@ -47,6 +50,8 @@ impl Settings {
             let named = |name: &str| value.split(',').any(|v| v.trim() == name);
             match key {
                 "cachées" => s.hidden = NAMES.map(named),
+                "coin" => s.layout.read_corner(value),
+                "places" => s.layout.read_places(value),
                 "muettes" => {
                     // Jusqu'à la 1.3, quatre noms fixes séparés par des virgules.
                     let old = value.split(", ").all(|v| ["Discord", "Slack", "Teams", "Autres applications"].contains(&v));
@@ -76,8 +81,11 @@ impl Settings {
         let list = |names: &[&str], on: &[bool]| names.iter().zip(on).filter(|(_, on)| **on).map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
         let clean = |s: &str| s.replace(['|', '\r', '\n'], " ");
         let city = self.city.as_ref().map_or(String::new(), |c| format!("{:.2} | {:.2} | {} | {}", c.latitude, c.longitude, clean(&c.name), clean(&c.region)));
+        let [corner, places] = self.layout.write();
         let lines = [
             ("cachées", list(&NAMES, &self.hidden)),
+            ("coin", corner),
+            ("places", places),
             ("muettes", self.muted.iter().map(|m| clean(m)).collect::<Vec<_>>().join(" | ")),
             ("ville", city),
             ("github", self.github.clone()),
@@ -105,6 +113,7 @@ mod tests {
         s.muted = vec!["Discord".into(), "Machin, Truc & Cie".into()];
         s.city = Some(City { name: "L’Haÿ-les-Roses".into(), region: "Val-de-Marne, France".into(), latitude: 48.78, longitude: 2.33 });
         s.github = "un-compte".into();
+        s.layout = s.layout.resize([true; COUNT], (11, 6), 1, true).corner([true; COUNT], (11, 6), true, false);
         (s.welcomed, s.announced) = (true, "1.2.0".into());
         assert_eq!(Settings::parse(&s.write()), s);
     }

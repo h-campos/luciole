@@ -19,12 +19,12 @@ Il faut Windows 11 ou Windows 10 en 64 bits. Luciole est testé sur Windows 11.
 | Module | Ce qu'il montre | Ce qu'il lui faut |
 |---|---|---|
 | Musique | Pochette, lecture et volume, seulement quand un morceau est lancé | Spotify ou un autre lecteur |
-| Heure | L'heure et la date | Rien |
-| Météo | Le temps qu'il fait et la pluie à venir | Ta ville |
+| Heure | L'heure et la date, et le mois en grande largeur | Rien |
+| Météo | Le temps qu'il fait et la pluie à venir, et les prochaines heures en grande largeur | Ta ville |
 | Agenda | Tes prochains rendez-vous | Ton agenda Google ou Outlook, relié depuis les paramètres |
 | Notifications | Les notifications des applications et des sites que tu choisis, seulement quand il y en a | L'accord de Windows |
-| GitHub | Tes contributions des onze dernières semaines | L'outil [`gh`](https://cli.github.com), connecté à ton compte |
-| Claude | Ton usage de la session et de la semaine | [Claude Code](https://claude.com/claude-code), connecté à ton compte |
+| GitHub | Tes contributions des onze dernières semaines, ou des vingt-six en grande largeur | L'outil [`gh`](https://cli.github.com), connecté à ton compte |
+| Claude | Ton usage de la session et de la semaine, et leur remise à zéro en grande largeur | [Claude Code](https://claude.com/claude-code), connecté à ton compte |
 
 Un module désactivé ne coûte rien : ses informations ne sont plus relevées.
 
@@ -33,6 +33,8 @@ Un module désactivé ne coûte rien : ses informations ne sont plus relevées.
 L'icône de Luciole est près de l'horloge, parfois rangée derrière la flèche `^`. Un clic dessus ouvre son menu, le même qu'un clic droit sur une carte : les paramètres, et « Quitter Luciole ». Pour la rouvrir, cherche « Luciole » dans le menu Démarrer.
 
 **Mises à jour.** Luciole regarde toutes les deux heures si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, page « Général ».
+
+**Disposition.** Dans les paramètres, la page « Disposition » montre ton écran en réduction : fais glisser les cartes où tu veux, donne à chacune une ou deux colonnes, et choisis le coin de l'écran. Au clavier, `Tab` choisit une carte et les flèches la déplacent.
 
 **Relier un agenda.** Dans les paramètres de Luciole, page « Agenda », clique sur « Relier » : un guide montre les étapes, et le lien est pris dès que tu le copies. La carte apparaît sur le bureau une fois l'agenda relié.
 

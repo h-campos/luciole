@@ -166,7 +166,7 @@ unsafe fn menu(id: &str) -> Option<(String, Logo)> {
         CoTaskMemFree(Some(raw.0 as _));
         let name = name.filter(|n| !n.is_empty())?.replace(['\r', '\n', '\t'], " ");
         let logo = match Logo::of(&name) {
-            Logo::Dots => icon(&item).map_or(Logo::Dots, |i| Logo::Icon(Arc::new(i))),
+            Logo::Unknown => icon(&item).map_or(Logo::Unknown, |i| Logo::Icon(Arc::new(i))),
             known => known,
         };
         Some((name, logo))
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn entre_processus() {
         let icon = Logo::Icon(Arc::new(std::array::from_fn(|i| i as u8)));
-        for (name, logo, blocked) in [("Machin, Truc & Cie", icon, false), ("Discord", Logo::Known(0), true), ("Chose", Logo::Dots, false)] {
+        for (name, logo, blocked) in [("Machin, Truc & Cie", icon, false), ("Discord", Logo::Known(0), true), ("Chose", Logo::Unknown, false)] {
             let one = ("a.b!c".to_owned(), App { name: name.into(), logo, blocked });
             assert_eq!(decode(encode(&one).trim_end()), Some(one));
         }

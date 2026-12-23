@@ -20,7 +20,7 @@ use windows::core::{HSTRING, Result, h};
 use crate::agenda;
 use crate::apps::{self, Names};
 use crate::draw::Logo;
-use crate::cards::{Agenda, GitHub, Group, Sky, WEEKS, Weather};
+use crate::cards::{Agenda, GitHub, Group, HOURS, Sky, WEEKS, Weather};
 use crate::origin::Store;
 use crate::settings::{City, Settings};
 use crate::panel::GENERAL;
@@ -225,16 +225,22 @@ fn read_update() -> Option<News> {
 
 fn read_weather(settings: &Settings) -> Option<News> {
     let City { latitude, longitude, .. } = settings.city.as_ref()?;
-    let path = format!("/v1/forecast?latitude={latitude:.2}&longitude={longitude:.2}&current=temperature_2m,weather_code,is_day&hourly=weather_code&forecast_hours=18&timezone=auto");
+    let path = format!("/v1/forecast?latitude={latitude:.2}&longitude={longitude:.2}&current=temperature_2m,weather_code,is_day&hourly=weather_code,temperature_2m&forecast_hours={HOURS}&timezone=auto");
     let json = fetch_json("api.open-meteo.com", &path)?;
     let now = json.GetNamedObject(h!("current")).ok()?;
     let number = |key: &HSTRING| now.GetNamedNumber(key).ok();
     let code = number(h!("weather_code"))? as i32;
     let night = number(h!("is_day"))? == 0.0;
-    let list = json.GetNamedObject(h!("hourly")).ok()?.GetNamedArray(h!("weather_code")).ok()?;
-    let codes: Vec<i32> = (0..list.Size().ok()?).filter_map(|i| list.GetNumberAt(i).ok()).map(|c| c as i32).collect();
+    let hourly = json.GetNamedObject(h!("hourly")).ok()?;
+    let list = |key: &HSTRING| -> Option<Vec<i32>> {
+        let list = hourly.GetNamedArray(key).ok()?;
+        Some((0..list.Size().ok()?).filter_map(|i| list.GetNumberAt(i).ok()).map(|v| v.round() as i32).collect())
+    };
+    let codes = list(h!("weather_code"))?;
+    let hours = list(h!("temperature_2m"))?.into_iter().zip(codes.iter().map(|c| *c >= 51)).collect();
+    let from = local_minutes() / 60 % 24;
     let (sky, label) = sky(code, night);
-    Some(News::Weather(Weather { degrees: number(h!("temperature_2m"))?.round() as i32, night, sky, label, next: outlook(code, &codes, local_minutes() / 60 % 24) }))
+    Some(News::Weather(Weather { degrees: number(h!("temperature_2m"))?.round() as i32, night, sky, label, next: outlook(code, &codes, from), from, hours }))
 }
 
 /// Emplacement d'un outil en ligne de commande, dans le PATH ou là où il s'installe d'habitude.
@@ -515,7 +521,7 @@ mod tests {
         println!("{:?}", http::get("api.open-meteo.com", "/v1/forecast?latitude=48.85&longitude=2.35&current=temperature_2m", |b| size += b.len()));
         println!("{size} octets");
         let Some(News::Weather(w)) = read_weather(&Settings { city: Some(City { name: "Paris".into(), region: String::new(), latitude: 48.85, longitude: 2.35 }), ..Default::default() }) else { panic!("pas de météo") };
-        println!("{}° {} / {}", w.degrees, w.label, w.next);
+        println!("{}° {} / {} / dès {} h : {:?}", w.degrees, w.label, w.next, w.from, w.hours);
         // Calendrier public des jours fériés français, au même format que le lien secret.
         let from = agenda::days(2026, 12, 20) * 1440;
         let mut parser = agenda::Parser::new("", agenda::Event::GOOGLE, from, from + 14 * 1440, to_local);
