@@ -2,6 +2,7 @@
 //! Rien ne tourne en continu : on redessine au changement de minute, ou quand une source signale du nouveau.
 #![windows_subsystem = "windows"]
 
+mod account;
 mod agenda;
 mod apps;
 mod cards;
@@ -18,8 +19,9 @@ mod usage;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::*;
@@ -41,7 +43,7 @@ use cards::{Agenda, GitHub, Group, Hit, Moment, Track, Weather};
 use draw::Canvas;
 use feeds::Ask;
 use media::Event;
-use panel::{Action, Facts, GENERAL, Move, Panel, Search, Version, Zone};
+use panel::{Action, Facts, GENERAL, Move, Panel, Search, Tie, Version, Zone};
 use settings::{City, Settings};
 use usage::Usage;
 
@@ -89,6 +91,8 @@ enum News {
     Usage(Usage),
     /// Le relevé de cette carte n'a pas abouti.
     Failed(usize),
+    /// Fin d'une connexion à un agenda dans le navigateur.
+    Signed(usize, std::result::Result<(), account::Failure>),
     /// Villes trouvées pour ce texte.
     Cities(String, Option<Vec<City>>),
     /// Version plus récente publiée, s'il y en a une.
@@ -135,6 +139,8 @@ struct App {
     settings: Settings,
     failed: [bool; COUNT],
     panel: Option<Open>,
+    /// Agenda dont la connexion se termine dans le navigateur, et de quoi l'arrêter.
+    signing: Option<(usize, Arc<AtomicBool>)>,
     update: Option<update::Update>,
     version: Version,
 }
@@ -194,7 +200,7 @@ fn main() -> Result<()> {
             dragging: false,
             weather: None,
             github: None,
-            agenda: if feeds::saved_links().is_empty() { Agenda::Missing } else { Agenda::Waiting },
+            agenda: if feeds::sources().is_empty() { Agenda::Missing } else { Agenda::Waiting },
             groups: Vec::new(),
             usage: usage::load(),
             percents: (None, None),
@@ -204,6 +210,7 @@ fn main() -> Result<()> {
             settings,
             failed: [false; COUNT],
             panel: None,
+            signing: None,
             update: None,
             version: Version::Unknown,
         };
@@ -266,23 +273,18 @@ fn announce(hub: HWND, version: &str) {
 fn show_menu(owner: HWND, at: POINT, align: TRACK_POPUP_MENU_FLAGS) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let link = copied_link(owner);
         let mut version = None;
         with_app(|a| version = a.update.as_ref().map(|u| u.version.clone()));
         if let Some(version) = version {
             _ = AppendMenuW(menu, MF_STRING, 4, &HSTRING::from(format!("Installer la version {version}")));
         }
         _ = AppendMenuW(menu, MF_STRING, 3, w!("Paramètres"));
-        if link.is_some() {
-            _ = AppendMenuW(menu, MF_STRING, 2, w!("Utiliser le lien d’agenda copié"));
-        }
         _ = AppendMenuW(menu, MF_STRING, 1, w!("Quitter Luciole"));
         _ = SetForegroundWindow(owner); // sans quoi le menu ne se ferme pas au clic ailleurs
-        match (TrackPopupMenu(menu, TPM_RETURNCMD | align, at.x, at.y, None, owner, None).0, link) {
-            (1, _) => PostQuitMessage(0),
-            (2, Some(link)) => with_app(|a| a.use_link(link)),
-            (3, _) => with_app(|a| a.open_panel(WEATHER)),
-            (4, _) => with_app(|a| {
+        match TrackPopupMenu(menu, TPM_RETURNCMD | align, at.x, at.y, None, owner, None).0 {
+            1 => PostQuitMessage(0),
+            3 => with_app(|a| a.open_panel(WEATHER)),
+            4 => with_app(|a| {
                 a.open_panel(GENERAL);
                 a.install_update();
             }),
@@ -364,9 +366,13 @@ fn clipboard(owner: HWND) -> Option<String> {
     }
 }
 
-/// Lien d'agenda présent dans le presse-papiers, s'il n'est pas déjà enregistré.
+/// Lien d'agenda présent dans le presse-papiers, s'il n'est pas déjà enregistré et si son service n'est pas connecté.
 fn copied_link(owner: HWND) -> Option<(&'static str, String)> {
-    feeds::calendar_link(&clipboard(owner)?).filter(|link| !feeds::saved_links().contains(link))
+    feeds::calendar_link(&clipboard(owner)?).filter(|link| !feeds::saved_links().contains(link) && !signed_in(link.0))
+}
+
+fn signed_in(service: &str) -> bool {
+    panel::SERVICES.iter().position(|s| *s == service).is_some_and(account::connected)
 }
 
 /// Taille d'affichage de l'écran principal, en pour cent.
@@ -646,6 +652,24 @@ impl App {
                 self.usage = usage;
                 self.show_claude();
             }
+            News::Signed(service, done) => {
+                if self.signing.as_ref().is_some_and(|(s, _)| *s == service) {
+                    self.signing = None;
+                }
+                let name = panel::SERVICES[service];
+                if done.is_ok() {
+                    // Le compte remplace le lien.
+                    _ = feeds::remove_link(name);
+                    self.reread();
+                }
+                if let Some(p) = self.panel.as_mut().filter(|p| p.state.page == AGENDA) {
+                    p.state.note = Some(match done {
+                        Ok(()) => (false, format!("{name} est connecté, lecture en cours.")),
+                        Err(e) => (true, e.text().into()),
+                    });
+                }
+                self.come_back();
+            }
             News::Apps(list) => {
                 if let Some(p) = &mut self.panel {
                     p.apps = Some(list);
@@ -668,12 +692,37 @@ impl App {
     /// Enregistre le lien copié et relit l'agenda.
     fn use_link(&mut self, link: (&'static str, String)) {
         if feeds::save_link(link).is_ok() {
-            if matches!(self.agenda, Agenda::Missing) {
-                self.agenda = Agenda::Waiting;
-                self.update(AGENDA);
-            }
-            _ = self.feeds.send(Ask::Refresh(AGENDA));
+            self.reread();
         }
+    }
+
+    /// Un agenda vient d'être relié ou retiré : il faut le lire, ou l'oublier.
+    fn reread(&mut self) {
+        match (&self.agenda, feeds::sources().is_empty()) {
+            (_, true) => self.agenda = Agenda::Missing,
+            (Agenda::Missing, false) => self.agenda = Agenda::Waiting,
+            _ => {}
+        }
+        self.show(AGENDA);
+        _ = self.feeds.send(Ask::Refresh(AGENDA));
+    }
+
+    /// Ouvre la connexion à un agenda dans le navigateur, ou arrête celle en cours.
+    fn sign_in(&mut self, service: usize) {
+        if let Some((was, stop)) = self.signing.take() {
+            stop.store(true, Ordering::Relaxed);
+            if was == service {
+                return;
+            }
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.signing = Some((service, stop.clone()));
+        let hub = self.hub.0 as isize;
+        std::thread::spawn(move || {
+            if let Some(done) = account::connect(service, &stop, open) {
+                publish(hub, News::Signed(service, done));
+            }
+        });
     }
 
     /// Après un changement de morceau, d'état ou de volume : redessine la carte, la montre ou la cache.
@@ -729,11 +778,10 @@ impl App {
                 }
             }
             WEATHER if self.settings.city.is_none() => self.open_panel(WEATHER),
-            // Un nouveau lien dans le presse-papiers passe avant tout ; sinon on ouvre l'agenda, ou de quoi régler le lien.
-            AGENDA => match (copied_link(self.hub), &self.agenda) {
-                (Some(link), _) => self.use_link(link),
-                (None, Agenda::Missing | Agenda::Ready(_, Some(_))) => self.open_panel(AGENDA),
-                (None, _) => open("https://calendar.notion.so/"),
+            // L'agenda du rendez-vous cliqué, ou de quoi relier celui qui manque.
+            AGENDA => match &self.agenda {
+                Agenda::Missing | Agenda::Ready(_, Some(_)) => self.open_panel(AGENDA),
+                state => open(cards::agenda_hit(state, local_minutes(), y).unwrap_or_else(feeds::home)),
             },
             NOTIFICATIONS => {
                 if let Some(group) = cards::notification_hit(y).and_then(|i| self.groups.get(i)) {
@@ -815,13 +863,20 @@ impl App {
         }
         let Some(p) = &self.panel else { return };
         let page = p.state.page;
-        let links = feeds::saved_links();
+        let sources = feeds::sources();
+        let tie = |service| match sources.iter().find(|(s, _)| *s == service) {
+            Some((_, feeds::Source::Account)) => Tie::Account,
+            Some(_) => Tie::Link,
+            None => Tie::None,
+        };
         let facts = Facts {
             settings: &self.settings,
             card: (page < COUNT).then(|| self.image(page)),
             all: &p.wall,
             agenda: &self.agenda,
-            linked: panel::SERVICES.map(|service| links.iter().any(|(s, _)| *s == service)),
+            ties: [0, 1].map(tie),
+            ready: [0, 1].map(account::available),
+            signing: self.signing.as_ref().map(|(s, _)| *s),
             login: self.github.as_ref().map(|g| g.login.as_str()),
             failed: self.failed,
             version: &self.version,
@@ -907,6 +962,10 @@ impl App {
                     p.note = Some((true, "Ce nom de compte n’est pas valable sur GitHub.".into()));
                 }
             }
+            Action::Connect(service) => {
+                (p.wait, p.note) = (None, None);
+                self.sign_in(service);
+            }
             Action::Link(service) if p.wait.take() == Some(service) => {} // l'attente est annulée
             Action::Link(service) => match copied_link(window).filter(|link| link.0 == panel::SERVICES[service]) {
                 Some(link) => self.linked(link),
@@ -919,13 +978,9 @@ impl App {
             Action::Remove(service) if confirmed != Some(service) => p.confirm = Some(service),
             Action::Remove(service) => {
                 p.focus = None;
-                if feeds::remove_link(panel::SERVICES[service]).is_ok() {
-                    if feeds::saved_links().is_empty() {
-                        self.agenda = Agenda::Missing;
-                        self.show(AGENDA);
-                    }
-                    _ = self.feeds.send(Ask::Refresh(AGENDA));
-                }
+                account::forget(service);
+                _ = feeds::remove_link(panel::SERVICES[service]);
+                self.reread();
             }
             Action::Access => open("ms-settings:privacy-notifications"),
             Action::Startup => {
@@ -1007,6 +1062,9 @@ impl App {
 
     /// Un lien d'agenda vient d'être trouvé : il est enregistré et lu tout de suite.
     fn linked(&mut self, link: (&'static str, String)) {
+        if signed_in(link.0) {
+            return; // déjà connecté, le lien ne servirait à rien
+        }
         if let Some(p) = &mut self.panel {
             p.state.wait = None;
             p.state.note = Some((false, format!("{} est relié, lecture en cours.", link.0)));
@@ -1019,11 +1077,16 @@ impl App {
         let Some(window) = self.panel.as_ref().filter(|p| p.state.wait.is_some()).map(|p| p.window) else { return };
         if let Some(link) = clipboard(window).as_deref().and_then(feeds::calendar_link) {
             self.linked(link);
-            self.draw_panel();
-            // La fenêtre repasse devant le navigateur, sans lui prendre le clavier.
-            for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
-                unsafe { _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
-            }
+            self.come_back();
+        }
+    }
+
+    /// La fenêtre repasse devant le navigateur, sans lui prendre le clavier.
+    fn come_back(&mut self) {
+        self.draw_panel();
+        let Some(p) = &self.panel else { return };
+        for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            unsafe { _ = SetWindowPos(p.window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         }
     }
 

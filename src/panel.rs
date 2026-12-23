@@ -44,7 +44,9 @@ pub enum Action {
     Field,
     Apply,
     City(usize),
-    /// Relie un agenda, ou arrête d'attendre son lien.
+    /// Se connecte à un agenda dans le navigateur, ou arrête d'attendre.
+    Connect(usize),
+    /// Relie un agenda par son lien, ou arrête d'attendre ce lien.
     Link(usize),
     Remove(usize),
     /// Ouvre la page de Windows qui autorise la lecture des notifications.
@@ -252,6 +254,14 @@ impl Panel {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Tie {
+    #[default]
+    None,
+    Link,
+    Account,
+}
+
 /// Ce que la fenêtre a besoin de savoir de l'application.
 pub struct Facts<'a> {
     pub settings: &'a Settings,
@@ -260,8 +270,12 @@ pub struct Facts<'a> {
     /// Toutes les cartes, pour l'étape des modules ; vide ailleurs.
     pub all: &'a [Canvas],
     pub agenda: &'a Agenda,
-    /// Services dont un lien est enregistré, dans l'ordre de `SERVICES`.
-    pub linked: [bool; 2],
+    /// Comment chaque service est relié, dans l'ordre de `SERVICES`.
+    pub ties: [Tie; 2],
+    /// Services auxquels cette version de Luciole sait se connecter.
+    pub ready: [bool; 2],
+    /// Service dont la connexion se termine dans le navigateur.
+    pub signing: Option<usize>,
     pub login: Option<&'a str>,
     /// Cartes dont le dernier relevé n'a pas abouti.
     pub failed: [bool; COUNT],
@@ -692,7 +706,7 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
         Step::Welcome => ("Commencer", true),
         Step::Done => ("Terminer", true),
         Step::Setup(WEATHER) if facts.settings.city.is_none() => ("Plus tard", false),
-        Step::Setup(AGENDA) if facts.linked == [false; 2] => ("Plus tard", false),
+        Step::Setup(AGENDA) if facts.ties == [Tie::None; 2] => ("Plus tard", false),
         Step::Setup(GITHUB) if !s.panel.gh => ("Plus tard", false),
         _ => ("Suivant", true),
     };
@@ -788,24 +802,49 @@ fn weather(s: &mut Sheet, facts: &Facts, y: f32) {
 fn agenda(s: &mut Sheet, facts: &Facts, top: f32) {
     for (i, service) in SERVICES.iter().enumerate() {
         let y = top + i as f32 * 48.0 + 2.0;
-        let (linked, refused) = (facts.linked[i], facts.refused(i));
-        let state = match () {
-            _ if s.panel.wait == Some(i) => "En attente du lien…",
-            _ if refused => "Lien refusé",
-            _ if linked => "Relié",
-            _ => "Pas relié",
-        };
-        s.label(s.left, y, 120.0, service, state, if refused { HOT } else { DIM });
-        let waiting = s.panel.wait == Some(i);
-        let title = if waiting { "Annuler" } else if linked && !refused { "Remplacer" } else { "Relier" };
-        let left = s.button(s.right(), y + 8.0, title, !waiting && (!linked || refused), Action::Link(i));
-        if linked {
-            let sure = s.panel.confirm == Some(i);
-            s.button(left - 8.0, y + 8.0, if sure { "Confirmer le retrait" } else { "Retirer" }, false, Action::Remove(i));
+        let (tie, refused, ready) = (facts.ties[i], facts.refused(i), facts.ready[i]);
+        let (signing, waiting) = (facts.signing == Some(i), s.panel.wait == Some(i));
+        // De droite à gauche.
+        let mut buttons: Vec<(&str, bool, Action)> = Vec::new();
+        match tie {
+            _ if signing => buttons.push(("Annuler", false, Action::Connect(i))),
+            _ if waiting => buttons.push(("Annuler", false, Action::Link(i))),
+            Tie::Account if refused => buttons.push(("Se reconnecter", true, Action::Connect(i))),
+            Tie::Account => {}
+            _ if ready => buttons.push(("Se connecter", tie == Tie::None || refused, Action::Connect(i))),
+            Tie::Link if !refused => buttons.push(("Remplacer", false, Action::Link(i))),
+            _ => buttons.push(("Relier", true, Action::Link(i))),
         }
+        if !signing && !waiting {
+            let sure = s.panel.confirm == Some(i);
+            match tie {
+                Tie::Account => buttons.push((if sure { "Confirmer" } else { "Se déconnecter" }, false, Action::Remove(i))),
+                Tie::Link => buttons.push((if sure { "Confirmer" } else { "Retirer" }, false, Action::Remove(i))),
+                Tie::None if ready => buttons.push(("Par un lien", false, Action::Link(i))),
+                Tie::None => {}
+            }
+        }
+        let mut left = s.right() + 8.0;
+        for (title, strong, action) in buttons {
+            left = s.button(left - 8.0, y + 8.0, title, strong, action);
+        }
+        let state = match tie {
+            _ if signing => "Termine dans ton navigateur",
+            _ if waiting => "En attente du lien…",
+            Tie::Account if refused => "Connexion expirée",
+            Tie::Account => "Connecté",
+            Tie::Link if refused => "Lien refusé",
+            Tie::Link => "Relié par un lien",
+            Tie::None => "Pas relié",
+        };
+        s.label(s.left, y, left - s.left - 10.0, service, state, if refused && !signing && !waiting { HOT } else { DIM });
         s.rule(y + 47.0);
     }
     let below = top + 126.0;
+    if let Some(service) = facts.signing {
+        let warning = ["Si Google affiche un avertissement : « Paramètres avancés », puis continue.", "Si ton entreprise bloque la connexion, annule et choisis « Par un lien »."][service];
+        return s.notes(below, &[("Choisis ton compte dans le navigateur, puis accepte.", false), (warning, false), ("Luciole peut seulement lire ton agenda, jamais le modifier.", false)]);
+    }
     if let Some(service) = s.panel.wait {
         let steps = [
             ["1. À gauche, sous « Paramètres de mes agendas », choisis le tien.", "2. Tout en bas, copie « Adresse secrète au format iCal »."],
@@ -813,13 +852,15 @@ fn agenda(s: &mut Sheet, facts: &Facts, top: f32) {
         ][service];
         return s.notes(below, &[(steps[0], false), (steps[1], false), ("Dès que tu l’as copié, Luciole s’occupe du reste.", false)]);
     }
+    let once = ("Un rendez-vous présent dans les deux agendas n’apparaît qu’une fois.", false);
     match &s.panel.note {
         Some((trouble, text)) => {
             let (first, second) = crate::draw::wrap(text, 11.5, Regular, WIDE);
             s.notes(below, &[(first, *trouble), (second, *trouble)]);
         }
-        None if facts.linked == [true; 2] && !(0..2).any(|i| facts.refused(i)) => s.notes(below, &[("Agendas relus toutes les 15 minutes.", false), ("Un rendez-vous présent dans les deux n’apparaît qu’une fois.", false)]),
-        None => s.notes(below, &[("« Relier » ouvre la bonne page : tu y copies le lien de ton agenda.", false), ("Un rendez-vous présent dans les deux agendas n’apparaît qu’une fois.", false)]),
+        None if facts.ties.iter().all(|t| *t != Tie::None) && !(0..2).any(|i| facts.refused(i)) => s.notes(below, &[("Agendas relus toutes les 15 minutes.", false), once]),
+        None if facts.ready.contains(&true) => s.notes(below, &[("Luciole peut seulement lire ton agenda, jamais le modifier.", false), once]),
+        None => s.notes(below, &[("« Relier » ouvre la bonne page : tu y copies le lien de ton agenda.", false), once]),
     }
 }
 
@@ -894,7 +935,7 @@ mod tests {
         let some_app = |name: &str, blocked| App { name: name.into(), logo: crate::draw::Logo::of(name), blocked };
         let apps: Vec<App> = ["Slack", "Outlook", "WhatsApp", "mail.google.com", "Teams", "Visual Studio Code", "Outil Capture d’écran", "Spotify", "NordVPN", "Discord"].iter().map(|n| some_app(n, *n == "Discord")).collect();
         let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872)).collect();
-        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
+        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, agenda, ties: <[bool; 2]>::map(linked, |l| if l { Tie::Link } else { Tie::None }), ready: [true; 2], signing: None, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
         for page in 0..=GENERAL {
             let mut p = Panel { startup: true, gh: true, claude: true, ..Default::default() };
             p.enter(page, &base);
@@ -923,6 +964,17 @@ mod tests {
             p.tour = tour;
             let caret = |p: &mut Panel, x| { p.point(x, true); (p.field.caret, p.field.all) };
             assert_eq!([caret(&mut p, x), caret(&mut p, x + measure("Ni", 13.0, Regular) as i32), caret(&mut p, x + 300)], [(0, false), (2, false), (5, false)]);
+        }
+        let blank = Panel { page: AGENDA, ..Default::default() };
+        for (name, ties, agenda, ready, signing) in [
+            ("connecte", [Tie::Account; 2], &ready, true, None),
+            ("mixte", [Tie::Link, Tie::Account], &refused, true, None),
+            ("rien", [Tie::None; 2], &ready, true, None),
+            ("sans-connexion", [Tie::None; 2], &ready, false, None),
+            ("google", [Tie::None; 2], &ready, true, Some(0)),
+            ("outlook", [Tie::Account, Tie::None], &ready, true, Some(1)),
+        ] {
+            check(&format!("agenda-{name}"), &blank, Facts { ties, ready: [ready; 2], signing, ..facts(AGENDA, &base, agenda, [false; 2], &[]) });
         }
         for service in 0..2 {
             check(&format!("page-attente-{service}"), &Panel { page: AGENDA, wait: Some(service), ..Default::default() }, facts(AGENDA, &base, &ready, [false; 2], &[]));
@@ -962,7 +1014,7 @@ mod tests {
     fn clavier() {
         let p = Panel { page: CLOCK, ..Default::default() };
         let s = Settings::default();
-        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], agenda: &Agenda::Missing, ties: [Tie::None; 2], ready: [false; 2], signing: None, login: None, failed: [false; COUNT] };
         let zones = view(&p, &facts).1;
         let mut at = None;
         let tour: Vec<_> = (0..4).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();

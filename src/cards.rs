@@ -241,6 +241,22 @@ fn delay(minutes: i64) -> String {
     }
 }
 
+/// Rendez-vous encore à venir ou en cours, dans l'ordre de la carte.
+fn upcoming(events: &[Event], now: i64) -> Vec<&Event> {
+    let today = now.div_euclid(1440);
+    let mut next: Vec<&Event> = events.iter().filter(|e| e.end > now || e.start >= now).collect();
+    // À jour égal, les rendez-vous à heure fixe passent avant ceux qui durent toute la journée.
+    next.sort_by_key(|e| (e.start.max(today * 1440).div_euclid(1440), e.all_day, e.start));
+    next
+}
+
+/// Page de l'agenda du rendez-vous à cette hauteur ; ailleurs sur la carte, celle du prochain.
+pub fn agenda_hit(state: &Agenda, now: i64, y: i32) -> Option<&'static str> {
+    let Agenda::Ready(events, _) = state else { return None };
+    let next = upcoming(events, now);
+    next.get(usize::from(y >= 104)).or(next.first()).map(|e| e.home)
+}
+
 /// `now` : minutes locales depuis 1970, comme dans `agenda::Event`.
 pub fn agenda(state: &Agenda, now: i64) -> Canvas {
     const DAYS: [&str; 7] = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
@@ -274,11 +290,9 @@ pub fn agenda(state: &Agenda, now: i64) -> Canvas {
         return c;
     }
 
-    let mut next: Vec<&Event> = events.iter().filter(|e| e.end > now || e.start >= now).collect();
-    // À jour égal, les rendez-vous à heure fixe passent avant ceux qui durent toute la journée.
-    next.sort_by_key(|e| (e.start.max(today * 1440).div_euclid(1440), e.all_day, e.start));
+    let next = upcoming(events, now);
     let detail = match timed.iter().find(|e| e.end > now || e.start >= now) {
-        _ if refused.is_some() => format!("lien {} refusé", refused.unwrap_or_default()),
+        _ if refused.is_some() => format!("{} à relier", refused.unwrap_or_default()),
         Some(e) if e.start <= now => "en cours".into(),
         Some(e) => delay(e.start - now),
         None if timed.is_empty() => "rien aujourd’hui".into(),
@@ -418,7 +432,7 @@ pub fn example(card: usize, now: i64) -> Canvas {
                 480..1080 => (now + 30).div_euclid(15) * 15,
                 _ => day + 1440 + 540,
             };
-            let event = |after: i64, long: i64, title: &str| Event { start: next + after, end: next + after + long, title: title.into(), all_day: false };
+            let event = |after: i64, long: i64, title: &str| Event { start: next + after, end: next + after + long, title: title.into(), all_day: false, home: Event::GOOGLE };
             agenda(&Agenda::Ready(vec![event(-150, 30, "Appel"), event(0, 45, "Point d’équipe"), event(120, 30, "Café avec Léa")], None), now)
         }
         NOTIFICATIONS => {
@@ -463,13 +477,18 @@ pub mod tests {
     #[test]
     pub fn apercus_flux() {
         let at = |d: i64, h: i64, m: i64| (agenda::days(2026, 12, 22) + d) * 1440 + h * 60 + m;
-        let ev = |s: i64, e: i64, t: &str, all_day| Event { start: s, end: e, title: t.into(), all_day };
+        let ev = |s: i64, e: i64, t: &str, all_day| Event { start: s, end: e, title: t.into(), all_day, home: if t.starts_with('P') { Event::OUTLOOK_WORK } else { Event::GOOGLE } };
         let day = vec![ev(at(0, 0, 0), at(1, 0, 0), "Anniversaire", true), ev(at(0, 9, 30), at(0, 10, 0), "Daily", false), ev(at(0, 11, 0), at(0, 12, 0), "Revue", false), ev(at(0, 15, 0), at(0, 15, 45), "Point produit", false), ev(at(0, 17, 0), at(0, 17, 30), "1:1 avec Léa et un intitulé franchement interminable", false), ev(at(1, 9, 30), at(1, 10, 0), "Daily équipe", false)];
         save("agenda", &agenda(&Agenda::Ready(day.clone(), None), at(0, 14, 32)));
         save("agenda-soir", &agenda(&Agenda::Ready(day.clone(), None), at(0, 22, 43)));
         save("agenda-vide", &agenda(&Agenda::Ready(vec![], None), at(0, 7, 0)));
         save("agenda-refus", &agenda(&Agenda::Ready(day, Some("Outlook")), at(0, 14, 32)));
         save("agenda-refus-seul", &agenda(&Agenda::Ready(vec![], Some("Outlook")), at(0, 14, 32)));
+        // « Point d'équipe » vient d'Outlook, le reste de Google.
+        let mixed = Agenda::Ready(vec![ev(at(0, 15, 0), at(0, 16, 0), "Point", false), ev(at(0, 17, 0), at(0, 18, 0), "Dentiste", false)], None);
+        assert_eq!([50, 80, 103, 104, 140].map(|y| agenda_hit(&mixed, at(0, 14, 0), y).unwrap()), [Event::OUTLOOK_WORK, Event::OUTLOOK_WORK, Event::OUTLOOK_WORK, Event::GOOGLE, Event::GOOGLE]);
+        assert_eq!(agenda_hit(&mixed, at(0, 16, 30), 80), Some(Event::GOOGLE));
+        assert_eq!(agenda_hit(&mixed, at(0, 19, 0), 80), None);
         save("agenda-lien", &agenda(&Agenda::Missing, at(0, 14, 32)));
         for (hour, name) in [(3, "nuit"), (9, "matin"), (14, "midi"), (17, "soir"), (23, "fin")] {
             save(&format!("exemple-{name}"), &example(AGENDA, at(0, hour, 52)));

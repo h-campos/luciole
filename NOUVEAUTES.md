@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 1.4.1
+
+- **Carte Agenda** : un clic sur un rendez-vous ouvre l’agenda d’où il vient, Google ou Outlook.
+- **Liens d’agenda** : tout se passe dans les paramètres. La carte et le menu ne regardent plus le presse-papiers.
+
 ## 1.4.0
 
 - **Agendas** : un seul bouton, « Relier ». Il ouvre la bonne page, et Luciole attrape le lien de ton agenda dès que tu l’as copié.

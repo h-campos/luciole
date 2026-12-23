@@ -9,6 +9,14 @@ pub struct Event {
     pub end: i64,
     pub title: String,
     pub all_day: bool,
+    /// Page web de l'agenda d'où il vient.
+    pub home: &'static str,
+}
+
+impl Event {
+    pub const GOOGLE: &str = "https://calendar.google.com/calendar/r";
+    pub const OUTLOOK_WORK: &str = "https://outlook.office.com/calendar/";
+    pub const OUTLOOK_HOME: &str = "https://outlook.live.com/calendar/";
 }
 
 /// Jours depuis 1970 pour une date du calendrier grégorien.
@@ -56,6 +64,7 @@ struct Raw {
 /// `to_local(fuseau, minutes)` convertit une heure au mur vers le fuseau du PC ("UTC" ou nom IANA).
 pub struct Parser<F: Fn(&str, i64) -> i64> {
     to_local: F,
+    home: &'static str,
     owner: String,
     from: i64,
     to: i64,
@@ -70,8 +79,8 @@ pub struct Parser<F: Fn(&str, i64) -> i64> {
 
 impl<F: Fn(&str, i64) -> i64> Parser<F> {
     /// Garde les événements qui touchent [`from`, `to`[. `owner` : adresse dont les refus sont ignorés.
-    pub fn new(owner: &str, from: i64, to: i64, to_local: F) -> Self {
-        Self { to_local, owner: owner.to_lowercase(), from, to, bytes: Vec::new(), line: String::new(), event: None, found: Vec::new(), replaced: Vec::new(), valid: false }
+    pub fn new(owner: &str, home: &'static str, from: i64, to: i64, to_local: F) -> Self {
+        Self { to_local, home, owner: owner.to_lowercase(), from, to, bytes: Vec::new(), line: String::new(), event: None, found: Vec::new(), replaced: Vec::new(), valid: false }
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {
@@ -167,7 +176,7 @@ impl<F: Fn(&str, i64) -> i64> Parser<F> {
             }
         }
         for at in starts {
-            let event = Event { start: local(&e.zone, at), end: local(&e.zone, at + length), title: if e.title.is_empty() { "Sans titre".into() } else { e.title.clone() }, all_day: e.all_day };
+            let event = Event { start: local(&e.zone, at), end: local(&e.zone, at + length), title: if e.title.is_empty() { "Sans titre".into() } else { e.title.clone() }, all_day: e.all_day, home: self.home };
             if event.start < self.to && (event.end > self.from || event.start >= self.from) {
                 self.found.push((e.uid.clone(), e.replaces.is_some(), event));
             }
@@ -190,6 +199,16 @@ fn wall(s: &str) -> Option<i64> {
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
     let day = days(n(0..4)?, n(4..6)?, n(6..8)?) * DAY;
     if s.as_bytes().get(8) == Some(&b'T') { Some(day + n(9..11)? * 60 + n(11..13)?) } else { Some(day) }
+}
+
+/// « 2026-12-22T15:00:00Z », « 2026-12-22T15:00:00+01:00 » ou « 2026-12-22 » vers des minutes, en temps universel s'il y a un décalage.
+pub fn iso(s: &str) -> Option<i64> {
+    let (head, tail) = s.split_at_checked(19).unwrap_or((s, ""));
+    let shift = tail.rfind(['+', '-']).and_then(|i| {
+        let (h, m) = tail[i + 1..].split_once(':')?;
+        Some((h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?) * if tail[i..].starts_with('-') { -1 } else { 1 })
+    });
+    Some(wall(&head.replace(['-', ':'], ""))? - shift.unwrap_or(0))
 }
 
 /// Durée ISO 8601 (« PT1H30M », « P1D »).
@@ -297,7 +316,7 @@ mod tests {
 
     fn read(body: &str, from: i64, to: i64) -> Vec<(i64, i64, String)> {
         // Paris en hiver, pour les tests : UTC+1, et New York à UTC-5.
-        let mut p = Parser::new("moi@exemple.fr", from, to, |z, t| match z {
+        let mut p = Parser::new("moi@exemple.fr", Event::GOOGLE, from, to, |z, t| match z {
             "UTC" => t + 60,
             "America/New_York" => t + 360,
             _ => t,

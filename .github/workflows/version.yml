@@ -39,6 +39,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          # Ce qui identifie Luciole auprès de Google et de Microsoft. Sans eux, les agendas se relient par un lien.
+          LUCIOLE_GOOGLE_CLIENT: ${{ vars.GOOGLE_CLIENT }}
+          LUCIOLE_GOOGLE_SECRET: ${{ secrets.GOOGLE_SECRET }}
+          LUCIOLE_MICROSOFT_CLIENT: ${{ vars.MICROSOFT_CLIENT }}
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if gh release view "v$v" > /dev/null 2>&1; then

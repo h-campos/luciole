@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Luciole : {titre}</title>
+<style>
+  html { height: 100%; background: #0a0a0b radial-gradient(circle, #232327 1px, transparent 1.4px) 0 0 / 10px 10px; color: #f4f4f5; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+  body { min-height: 100%; margin: 0; display: grid; place-items: center; }
+  main { max-width: 26rem; margin: 1rem; padding: 2.5rem; background: #0a0a0b; border: 1px solid #232327; border-radius: 14px; text-align: center; }
+  svg { width: 42px; height: 42px; }
+  h1 { margin: 1.2rem 0 .4rem; font-size: 1.5rem; font-weight: 600; text-wrap: balance; }
+  p { margin: 0; color: #a1a1aa; text-wrap: balance; }
+</style>
+<main>
+  <svg viewBox="0 0 42 42" fill="#f4f4f5" aria-hidden="true"><circle cx="7" cy="7" r="5"/><circle cx="21" cy="7" r="5"/><circle cx="35" cy="7" r="5"/><circle cx="7" cy="21" r="5"/><circle cx="21" cy="21" r="5"/><circle cx="35" cy="21" r="5" fill="#ff4b2b"/><circle cx="7" cy="35" r="5"/><circle cx="21" cy="35" r="5"/><circle cx="35" cy="35" r="5"/></svg>
+  <h1>{titre}</h1>
+  <p>{detail}</p>
+</main>
+<script>history.replaceState(null, "", "/")</script>
+</html>

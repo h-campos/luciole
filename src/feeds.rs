@@ -17,13 +17,14 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx, TzSpecificLocalTimeToSystemTimeEx};
 use windows::core::{HSTRING, Result, h};
 
+use crate::account::{self, Sessions};
 use crate::agenda;
 use crate::apps::{self, Names};
 use crate::draw::Logo;
 use crate::cards::{Agenda, GitHub, Group, Sky, WEEKS, Weather};
 use crate::origin::Store;
 use crate::settings::{City, Settings};
-use crate::panel::GENERAL;
+use crate::panel::{GENERAL, SERVICES};
 use crate::{AGENDA, CLAUDE, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, update, usage};
 
 /// Sans console, et après tout le reste.
@@ -321,6 +322,38 @@ fn write_links(links: Vec<(&'static str, String)>) -> std::io::Result<()> {
     std::fs::write(data_dir().join("agenda.txt"), links.into_iter().map(|(_, link)| link).collect::<Vec<_>>().join("\n"))
 }
 
+/// Page web de l'agenda désigné par un lien.
+fn link_home(link: &str) -> &'static str {
+    match link {
+        _ if link.starts_with("https://calendar.google.com/") => agenda::Event::GOOGLE,
+        _ if link.starts_with("https://outlook.live.com/") => agenda::Event::OUTLOOK_HOME,
+        _ => agenda::Event::OUTLOOK_WORK,
+    }
+}
+
+/// D'où viennent les rendez-vous d'un service.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Source {
+    Account,
+    Link(String),
+}
+
+/// Agendas reliés, au plus un par service, dans l'ordre de `SERVICES`. Un compte connecté passe avant un lien.
+pub fn sources() -> Vec<(usize, Source)> {
+    let links = saved_links();
+    let link = |service: usize| links.iter().find(|(name, _)| *name == SERVICES[service]).map(|(_, link)| Source::Link(link.clone()));
+    (0..SERVICES.len()).filter_map(|i| Some((i, if account::connected(i) { Source::Account } else { link(i)? }))).collect()
+}
+
+/// Page web du premier agenda relié.
+pub fn home() -> &'static str {
+    match sources().first() {
+        Some((_, Source::Link(link))) => link_home(link),
+        Some((1, Source::Account)) => agenda::Event::OUTLOOK_WORK,
+        _ => agenda::Event::GOOGLE,
+    }
+}
+
 /// `Err(true)` si le service refuse le lien, `Err(false)` pour une panne passagère.
 fn read_calendar(link: &str) -> std::result::Result<Vec<agenda::Event>, bool> {
     let (host, _) = link.trim_start_matches("https://").split_once('/').ok_or(true)?;
@@ -328,7 +361,7 @@ fn read_calendar(link: &str) -> std::result::Result<Vec<agenda::Event>, bool> {
     // Chez Google, l'adresse du calendrier est aussi celle de son propriétaire : elle sert à masquer les invitations refusées.
     let owner = path.strip_prefix("/calendar/ical/").and_then(|p| p.split('/').next()).unwrap_or_default().replace("%40", "@");
     let from = local_minutes().div_euclid(1440) * 1440;
-    let mut parser = agenda::Parser::new(&owner, from, from + 7 * 1440, to_local);
+    let mut parser = agenda::Parser::new(&owner, link_home(link), from, from + 7 * 1440, to_local);
     match http::get(host, path, |b| parser.feed(b)) {
         Ok(200) if parser.valid => Ok(parser.finish()),
         // 200 sans agenda : une page web, donc un mauvais lien.
@@ -339,22 +372,30 @@ fn read_calendar(link: &str) -> std::result::Result<Vec<agenda::Event>, bool> {
 
 /// Réunit les agendas. Si l'un ne répond pas, son dernier relevé reste affiché.
 fn read_agenda() -> Box<dyn FnMut(&Settings) -> Option<News>> {
-    let mut known: Vec<(String, Vec<agenda::Event>)> = Vec::new();
+    let mut known: Vec<((usize, Source), Vec<agenda::Event>)> = Vec::new();
+    let mut sessions = Sessions::default();
     Box::new(move |_| {
-        let links = saved_links();
-        if links.is_empty() {
+        let sources = sources();
+        if sources.is_empty() {
             return Some(News::Agenda(Agenda::Missing));
         }
-        known.retain(|(link, _)| links.iter().any(|(_, l)| l == link));
+        known.retain(|(source, _)| sources.contains(source));
         let mut refused = None;
-        for (service, link) in links {
-            match read_calendar(&link) {
+        for source in sources {
+            let answer = match &source {
+                (_, Source::Link(link)) => read_calendar(link),
+                (service, Source::Account) => {
+                    let from = local_minutes().div_euclid(1440) * 1440;
+                    sessions.read(*service, from, from + 7 * 1440, (local_minutes(), utc_minutes()), &to_local)
+                }
+            };
+            match answer {
                 Err(false) => {}
                 answer => {
-                    known.retain(|(l, _)| *l != link);
+                    known.retain(|(s, _)| *s != source);
                     match answer {
-                        Ok(events) => known.push((link, events)),
-                        Err(_) => refused = Some(service),
+                        Ok(events) => known.push((source, events)),
+                        Err(_) => refused = Some(SERVICES[source.0]),
                     }
                 }
             }
@@ -369,8 +410,12 @@ fn read_agenda() -> Box<dyn FnMut(&Settings) -> Option<News>> {
 /// Trie, et n'affiche qu'une fois un rendez-vous présent dans deux agendas.
 fn merge(mut events: Vec<agenda::Event>) -> Vec<agenda::Event> {
     events.sort_by(|a, b| (a.start, a.end, &a.title).cmp(&(b.start, b.end, &b.title)));
-    events.dedup();
+    events.dedup_by(|a, b| (a.start, a.end, &a.title, a.all_day) == (b.start, b.end, &b.title, b.all_day));
     events
+}
+
+fn utc_minutes() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 60)
 }
 
 /// Convertit une heure au mur d'un fuseau IANA vers celui du PC, avec les règles d'heure d'été de Windows.
@@ -504,7 +549,7 @@ mod tests {
         println!("{}° {} / {}", w.degrees, w.label, w.next);
         // Calendrier public des jours fériés français, au même format que le lien secret.
         let from = agenda::days(2026, 12, 20) * 1440;
-        let mut parser = agenda::Parser::new("", from, from + 14 * 1440, to_local);
+        let mut parser = agenda::Parser::new("", agenda::Event::GOOGLE, from, from + 14 * 1440, to_local);
         let mut size = 0;
         let status = http::get("calendar.google.com", "/calendar/ical/fr.french%23holiday%40group.v.calendar.google.com/public/basic.ics", |b| {
             size += b.len();
@@ -552,9 +597,15 @@ mod tests {
     #[test]
     #[ignore]
     fn compte() {
-        let services: Vec<_> = saved_links().into_iter().map(|l| l.0).collect();
-        for (service, link) in saved_links() {
-            let Ok(events) = read_calendar(&link) else { println!("{service} : pas de réponse"); continue };
+        let services: Vec<_> = sources().into_iter().map(|(service, _)| SERVICES[service]).collect();
+        let from = local_minutes().div_euclid(1440) * 1440;
+        for (service, source) in sources() {
+            let read = match &source {
+                Source::Link(link) => read_calendar(link),
+                Source::Account => Sessions::default().read(service, from, from + 7 * 1440, (local_minutes(), utc_minutes()), &to_local),
+            };
+            let service = SERVICES[service];
+            let Ok(events) = read else { println!("{service} : pas de réponse"); continue };
             let timed: Vec<_> = events.iter().filter(|e| !e.all_day).collect();
             let odd = timed.iter().filter(|e| !(7 * 60..20 * 60).contains(&e.start.rem_euclid(1440))).count();
             let generic = events.iter().filter(|e| ["", "Occupé", "Occupé(e)", "Busy", "Provisoire", "Tentative", "Absent", "Absent(e)", "Away", "Libre", "Free"].contains(&e.title.trim())).count();
@@ -606,7 +657,7 @@ mod tests {
 
     #[test]
     fn doublons() {
-        let e = |start, title: &str| agenda::Event { start, end: start + 30, title: title.into(), all_day: false };
+        let e = |start, title: &str| agenda::Event { start, end: start + 30, title: title.into(), all_day: false, home: agenda::Event::GOOGLE };
         assert_eq!(merge(vec![e(60, "B"), e(0, "A"), e(60, "B"), e(60, "C")]), [e(0, "A"), e(60, "B"), e(60, "C")]);
     }
 
