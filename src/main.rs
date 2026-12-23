@@ -358,6 +358,13 @@ fn screen_scale() -> u32 {
     x * 100 / 96
 }
 
+/// L'écran principal sans la barre des tâches.
+fn work_area() -> RECT {
+    let mut area = RECT::default();
+    unsafe { _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default()) };
+    area
+}
+
 /// Position de la souris dans une fenêtre, ramenée aux dimensions du dessin.
 fn mouse(lp: LPARAM) -> (i32, i32) {
     let real = |v: i16| (v as f32 / draw::scale()).floor() as i32;
@@ -463,8 +470,7 @@ impl App {
     /// Place les cartes en haut à droite, sans trou pour celles qui sont cachées, tout en bas de la pile de fenêtres.
     /// Sur un petit écran, celles qui ne tiennent pas en hauteur forment une autre colonne à gauche.
     fn arrange(&self) {
-        let mut area = RECT::default();
-        unsafe { _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default()) };
+        let area = work_area();
         for (window, place) in self.cards.iter().zip(layout(std::array::from_fn(|card| self.visible(card)))) {
             let (row, x) = place.unwrap_or_default();
             let k = draw::scale();
@@ -710,12 +716,9 @@ impl App {
     fn open_panel(&mut self, page: usize) {
         unsafe {
             if self.panel.is_none() {
-                let mut area = RECT::default();
-                _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default());
-                let (w, h) = ((panel::WIDTH as f32 * draw::scale()) as i32, (panel::HEIGHT as f32 * draw::scale()) as i32);
-                let (x, y) = ((area.left + area.right - w) / 2, ((area.top + area.bottom - h) / 2).max(area.top));
+                let area = work_area();
                 let instance = GetModuleHandleW(None).ok().map(Into::into);
-                let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, w!("Paramètres de Luciole"), WS_POPUP | WS_SYSMENU, x, y, w, h, None, None, instance, None) else { return };
+                let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, w!("Paramètres de Luciole"), WS_POPUP | WS_SYSMENU, (area.left + area.right) / 2, (area.top + area.bottom) / 2, 0, 0, None, None, instance, None) else { return };
                 let state = Panel { startup: setup::startup(), gh: feeds::tool("gh").is_some(), claude: feeds::tool("claude").is_some(), ..Default::default() };
                 self.panel = Some(Open { window, state, zones: Vec::new() });
             }
@@ -759,7 +762,19 @@ impl App {
             version: &self.version,
         };
         let (image, zones) = panel::view(&p.state, &facts);
+        let mut old = RECT::default();
+        unsafe { _ = GetWindowRect(p.window, &mut old) };
         present(p.window, &image);
+        // Les paramètres et la présentation n'ont pas la même taille : le centre reste en place.
+        if (old.right - old.left, old.bottom - old.top) != (image.pw, image.ph) {
+            let area = work_area();
+            let (x, y) = ((old.left + old.right - image.pw) / 2, ((old.top + old.bottom - image.ph) / 2).min(area.bottom - image.ph).max(area.top));
+            let title = if p.state.tour.is_some() { w!("Bienvenue dans Luciole") } else { w!("Paramètres de Luciole") };
+            unsafe {
+                _ = SetWindowPos(p.window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                _ = SetWindowTextW(p.window, title);
+            }
+        }
         if let Some(p) = &mut self.panel {
             p.zones = zones;
         }

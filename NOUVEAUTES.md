@@ -1,5 +1,9 @@
 # Nouveautés
 
+## 1.2.0
+
+- **Présentation redessinée** : elle a maintenant sa propre fenêtre, bien différente des paramètres. Une étape à la fois, et les modules se choisissent sur un plan du bureau. Pour la revoir : Paramètres, « Général », « Revoir ».
+
 ## 1.1.1
 
 - **Mises à jour plus rapides** : Luciole cherche une nouvelle version toutes les deux heures, au lieu d'une fois par jour.

@@ -58,7 +58,7 @@ fn rounded(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     qx.max(qy).min(0.0) + qx.max(0.0).hypot(qy.max(0.0)) - r
 }
 
-fn mix(a: u32, b: u32, t: f32) -> u32 {
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| {
         let (x, y) = ((a >> s & 255) as f32, (b >> s & 255) as f32);
         ((x + (y - x) * t + 0.5) as u32) << s

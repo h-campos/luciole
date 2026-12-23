@@ -1,24 +1,25 @@
-//! Fenêtre des paramètres : ce qu'elle montre et ses zones cliquables. Comme les cartes, elle se dessine et se teste hors écran.
+//! Fenêtre des paramètres et présentation du premier lancement : ce qu'elles montrent et leurs zones cliquables.
+//! Comme les cartes, elles se dessinent et se testent hors écran.
 
 use crate::cards::Agenda;
-use crate::draw::{Canvas, DIM, HOT, OFF, ON, Weight::*, measure};
+use crate::draw::{Canvas, DIM, HOT, OFF, ON, Weight::*, measure, mix};
 use crate::update::VERSION;
 use crate::settings::{APPS, City, NAMES, Settings};
 use crate::{AGENDA, CLAUDE, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
-pub const WIDTH: i32 = 600;
-pub const HEIGHT: i32 = 488;
+/// Les paramètres sont en largeur, avec un menu ; la présentation est en hauteur, une étape à la fois.
+const SETTINGS: (i32, i32) = (600, 488);
+const TOUR: (i32, i32) = (440, 560);
 /// Dernière page, après celles des cartes.
 pub const GENERAL: usize = COUNT;
 pub const SERVICES: [&str; 2] = ["Google", "Outlook"];
 
-const LEFT: f32 = 200.0;
-const RIGHT: f32 = 576.0;
-const WIDE: f32 = RIGHT - LEFT;
+/// Largeur du contenu, la même dans les deux fenêtres.
+const WIDE: f32 = 376.0;
 const ROWS: f32 = 240.0;
 const ROW: f32 = 44.0;
-/// Boutons de la présentation.
-const FOOT: f32 = 444.0;
+/// Hauteur d'un module dans la présentation.
+const TILE: f32 = 62.0;
 const RAISED: u32 = 0x1d1d20;
 const HOVER: u32 = 0x2b2b30;
 const INK: u32 = 0x0a0a0b;
@@ -245,11 +246,17 @@ impl Facts<'_> {
 
 struct Sheet<'a> {
     c: Canvas,
+    /// Bord gauche du contenu.
+    left: f32,
     zones: Vec<Zone>,
     panel: &'a Panel,
 }
 
 impl Sheet<'_> {
+    fn right(&self) -> f32 {
+        self.left + WIDE
+    }
+
     fn zone(&mut self, action: Action, x: f32, y: f32, w: f32, h: f32) {
         self.zones.push(Zone { action, x, y, w, h });
         if self.panel.keys && self.panel.focus == Some(action) && action != Action::Field {
@@ -270,11 +277,11 @@ impl Sheet<'_> {
     /// Ligne à interrupteur ; toute la ligne se clique. L'interrupteur est une matrice de points dont le bloc allumé change de côté.
     fn switch(&mut self, y: f32, logo: Option<Option<usize>>, title: &str, detail: &str, on: bool, action: Action) {
         if let Some(logo) = logo {
-            self.c.logo(logo, LEFT as i32, y as i32 + 14);
+            self.c.logo(logo, self.left as i32, y as i32 + 14);
         }
-        let x = LEFT + if logo.is_some() { 26.0 } else { 0.0 };
-        self.label(x, y, RIGHT - 56.0 - x, title, detail, DIM);
-        let (left, top) = (RIGHT - 44.0, y + 11.0);
+        let x = self.left + if logo.is_some() { 26.0 } else { 0.0 };
+        self.label(x, y, self.right() - 56.0 - x, title, detail, DIM);
+        let (left, top) = (self.right() - 44.0, y + 11.0);
         self.c.pill(left, top, 44.0, 22.0, 7.0, if self.hot(action) { HOVER } else { RAISED });
         for i in 0..21 {
             let (col, row) = (i % 7, i / 7);
@@ -285,7 +292,7 @@ impl Sheet<'_> {
             };
             self.c.disc(left + 7.0 + col as f32 * 5.0, top + 6.0 + row as f32 * 5.0, r, color);
         }
-        self.zone(action, LEFT - 8.0, y, WIDE + 16.0, ROW);
+        self.zone(action, self.left - 8.0, y, WIDE + 16.0, ROW);
     }
 
     /// Bouton calé à droite sur `right` ; renvoie son bord gauche.
@@ -302,9 +309,9 @@ impl Sheet<'_> {
     fn field(&mut self, y: f32, w: f32, hint: &str) {
         let f = &self.panel.field;
         let active = self.panel.focus == Some(Action::Field);
-        self.c.pill(LEFT, y, w, 36.0, 8.0, if active { DIM } else if self.hot(Action::Field) { 0x4a4a51 } else { OFF });
-        self.c.pill(LEFT + 1.0, y + 1.0, w - 2.0, 34.0, 7.0, 0x101012);
-        let (x, base) = (LEFT + 12.0, y + 22.5);
+        self.c.pill(self.left, y, w, 36.0, 8.0, if active { DIM } else if self.hot(Action::Field) { 0x4a4a51 } else { OFF });
+        self.c.pill(self.left + 1.0, y + 1.0, w - 2.0, 34.0, 7.0, 0x101012);
+        let (x, base) = (self.left + 12.0, y + 22.5);
         if active && f.all && !f.text.is_empty() {
             let end = measure(&f.text, 13.0, Regular).min(w - 24.0);
             self.c.rect(x - 2.0, y + 9.0, end + 4.0, 18.0, 0x3a3a40);
@@ -317,17 +324,39 @@ impl Sheet<'_> {
             let at = measure(&f.text[..f.caret], 13.0, Regular).min(w - 24.0);
             self.c.rect((x + at).round(), y + 9.0, 2.0, 18.0, HOT);
         }
-        self.zone(Action::Field, LEFT, y, w, 36.0);
+        self.zone(Action::Field, self.left, y, w, 36.0);
+    }
+
+    /// Un module à la place de sa carte sur le bureau : allumé ou éteint d'un clic.
+    fn tile(&mut self, x: f32, y: f32, w: f32, title: &str, detail: &str, on: bool, action: Action) {
+        let hot = self.hot(action);
+        self.c.pill(x, y, w, TILE, 10.0, if on || hot { OFF } else { RAISED });
+        if !on || !hot {
+            self.c.pill(x + 1.0, y + 1.0, w - 2.0, TILE - 2.0, 9.0, if on { RAISED } else { INK });
+        }
+        self.c.text(title, x + 14.0, y + 26.0, 13.0, Semibold, if on { ON } else { DIM }, 0.0, w - 50.0);
+        self.c.text(detail, x + 14.0, y + 43.0, 11.0, Regular, DIM, 0.0, w - 28.0);
+        for i in 0..9 {
+            let (r, color) = if on { (2.1, ON) } else { (0.8, 0x4a4a51) };
+            self.c.disc(x + w - 26.0 + (i % 3) as f32 * 5.0, y + 17.0 + (i / 3) as f32 * 5.0, r, color);
+        }
+        self.zone(action, x, y, w, TILE);
+    }
+
+    /// Texte centré de la présentation.
+    fn center(&mut self, y: f32, size: f32, strong: bool, text: &str) {
+        let (weight, color) = if strong { (Semibold, ON) } else { (Regular, DIM) };
+        self.c.text(text, self.left + WIDE / 2.0, y, size, weight, color, 0.5, WIDE);
     }
 
     fn notes(&mut self, y: f32, lines: &[(&str, bool)]) {
         for (i, (line, trouble)) in lines.iter().enumerate() {
-            self.c.text(line, LEFT, y + i as f32 * 17.0, 11.5, Regular, if *trouble { HOT } else { DIM }, 0.0, WIDE);
+            self.c.text(line, self.left, y + i as f32 * 17.0, 11.5, Regular, if *trouble { HOT } else { DIM }, 0.0, WIDE);
         }
     }
 
     fn rule(&mut self, y: f32) {
-        self.c.rect(LEFT, y, WIDE, 1.0, RAISED);
+        self.c.rect(self.left, y, WIDE, 1.0, RAISED);
     }
 }
 
@@ -339,36 +368,42 @@ fn mark(c: &mut Canvas, x: f32, y: f32, step: f32, r: f32) {
     }
 }
 
+/// Taille de la fenêtre, selon ce qu'elle montre.
+pub fn size(panel: &Panel) -> (i32, i32) {
+    if panel.tour.is_some() { TOUR } else { SETTINGS }
+}
+
 pub fn view(panel: &Panel, facts: &Facts) -> (Canvas, Vec<Zone>) {
-    let mut s = Sheet { c: Canvas::card(WIDTH, HEIGHT), zones: Vec::new(), panel };
-    mark(&mut s.c, 25.0, 26.0, 5.0, 1.7);
-    s.c.text("Luciole", 46.0, 36.0, 14.0, Semibold, ON, 0.0, 110.0);
-    for i in 0..(HEIGHT - 48) / 6 {
-        s.c.disc(178.0, 27.0 + i as f32 * 6.0, 0.7, 0x3a3a40);
-    }
+    let (w, h) = size(panel);
+    let mut s = Sheet { c: Canvas::card(w, h), left: if panel.tour.is_some() { 32.0 } else { 200.0 }, zones: Vec::new(), panel };
     match panel.tour {
         Some(step) => tour(&mut s, facts, step),
         None => page(&mut s, facts),
     }
 
-    let color = if s.hot(Action::Close) { ON } else { DIM };
+    let (x, color) = (w as f32 - 34.0, if s.hot(Action::Close) { ON } else { DIM });
     for i in 0..5 {
         let d = i as f32 * 3.0;
-        s.c.disc(566.0 + d, 26.0 + d, 1.3, color);
-        s.c.disc(578.0 - d, 26.0 + d, 1.3, color);
+        s.c.disc(x + d, 26.0 + d, 1.3, color);
+        s.c.disc(x + 12.0 - d, 26.0 + d, 1.3, color);
     }
-    s.zone(Action::Close, 556.0, 16.0, 32.0, 32.0);
+    s.zone(Action::Close, x - 10.0, 16.0, 32.0, 32.0);
     (s.c, s.zones)
 }
 
 /// Une page de paramètres.
 fn page(s: &mut Sheet, facts: &Facts) {
+    mark(&mut s.c, 25.0, 26.0, 5.0, 1.7);
+    s.c.text("Luciole", 46.0, 36.0, 14.0, Semibold, ON, 0.0, 110.0);
+    for i in 0..(SETTINGS.1 - 48) / 6 {
+        s.c.disc(178.0, 27.0 + i as f32 * 6.0, 0.7, 0x3a3a40);
+    }
     rail(s, facts);
     stage(s, facts);
     let panel = s.panel;
     let page = panel.page;
     let title = NAMES.get(page).copied().unwrap_or("Général");
-    s.c.text(title, LEFT, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
+    s.c.text(title, s.left, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
 
     if page < COUNT {
         let detail = match page {
@@ -385,8 +420,8 @@ fn page(s: &mut Sheet, facts: &Facts) {
         MUSIC => s.notes(below + 28.0, &[("Suit Spotify : titre, pochette, lecture et volume.", false)]),
         WEATHER | AGENDA | NOTIFICATIONS | GITHUB => setup(s, facts, page, below),
         CLAUDE if !panel.claude => {
-            s.label(LEFT, below, 250.0, "Claude Code introuvable", "La carte lit ton usage avec Claude Code", HOT);
-            s.button(RIGHT, below + 8.0, "L’installer", true, Action::Tool(CLAUDE));
+            s.label(s.left, below, 250.0, "Claude Code introuvable", "La carte lit ton usage avec Claude Code", HOT);
+            s.button(s.right(), below + 8.0, "L’installer", true, Action::Tool(CLAUDE));
         }
         CLAUDE => {
             s.notes(below + 28.0, &[("Grand anneau : session de 5 heures. Petit anneau : semaine.", false), ("Un anneau devient orange à partir de 80 %.", false)]);
@@ -399,8 +434,8 @@ fn page(s: &mut Sheet, facts: &Facts) {
             s.rule(below);
             version(s, facts, below);
             s.rule(below + ROW);
-            s.label(LEFT, below + ROW, 220.0, "Présentation", "Choisir et régler les modules pas à pas", DIM);
-            s.button(RIGHT, below + ROW + 8.0, "Revoir", false, Action::Tour);
+            s.label(s.left, below + ROW, 220.0, "Présentation", "Choisir et régler les modules pas à pas", DIM);
+            s.button(s.right(), below + ROW + 8.0, "Revoir", false, Action::Tour);
             s.rule(below + 2.0 * ROW);
             s.notes(below + 2.0 * ROW + 28.0, &[("Tes paramètres et tes liens d’agenda restent sur ce PC.", false)]);
         }
@@ -414,8 +449,8 @@ fn setup(s: &mut Sheet, facts: &Facts, card: usize, y: f32) {
         AGENDA => agenda(s, facts, y),
         GITHUB => github(s, facts, y),
         _ if facts.failed[NOTIFICATIONS] => {
-            s.label(LEFT, y, 260.0, "Lecture bloquée", "Windows refuse l’accès aux notifications", HOT);
-            s.button(RIGHT, y + 8.0, "Autoriser", true, Action::Access);
+            s.label(s.left, y, 260.0, "Lecture bloquée", "Windows refuse l’accès aux notifications", HOT);
+            s.button(s.right(), y + 8.0, "Autoriser", true, Action::Access);
         }
         _ => {
             for (i, name) in APPS.iter().enumerate() {
@@ -435,14 +470,14 @@ fn version(s: &mut Sheet, facts: &Facts, y: f32) {
         Version::Loading(v) => (format!("Téléchargement de la version {v}…"), DIM),
         Version::Broken(why) => ((*why).into(), HOT),
     };
-    s.label(LEFT, y, 230.0, &format!("Version {VERSION}"), &detail, color);
+    s.label(s.left, y, 230.0, &format!("Version {VERSION}"), &detail, color);
     match facts.version {
         Version::Ready(_) => {
-            let left = s.button(RIGHT, y + 8.0, "Installer", true, Action::Install);
+            let left = s.button(s.right(), y + 8.0, "Installer", true, Action::Install);
             s.button(left - 8.0, y + 8.0, "Nouveautés", false, Action::News);
         }
         Version::Checking | Version::Loading(_) => {}
-        _ => _ = s.button(RIGHT, y + 8.0, "Rechercher", false, Action::Check),
+        _ => _ = s.button(s.right(), y + 8.0, "Rechercher", false, Action::Check),
     }
 }
 
@@ -459,73 +494,146 @@ fn entry(s: &mut Sheet, y: f32, title: &str, dot: Option<(f32, u32)>, open: bool
     s.zone(action, 12.0, y, 154.0, 32.0);
 }
 
-/// Présentation du premier lancement, dans la même fenêtre que les paramètres.
+/// Un champ de points que `light` éclaire, de 0 à 1 ; négatif : pas de point. Il s'efface vers le haut et le bas.
+fn dots(c: &mut Canvas, top: f32, rows: i32, light: impl Fn(f32, f32) -> f32) {
+    for i in 0..53 * rows {
+        let (x, y) = (12.0 + (i % 53) as f32 * 8.0, top + (i / 53) as f32 * 8.0);
+        let edge = ((i / 53 + 1).min(rows - i / 53) as f32 / 5.0).min(1.0);
+        let power = light(x, y).min(1.0) * edge;
+        if power >= 0.0 {
+            c.disc(x, y, 0.4 + 0.4 * edge + 2.4 * power, mix(0x2b2b30, ON, power));
+        }
+    }
+}
+
+/// Lueur autour d'un point : 1 au centre, presque rien à la distance `reach`.
+fn glow(x: f32, y: f32, cx: f32, cy: f32, reach: f32) -> f32 {
+    (-3.0 * ((x - cx).powi(2) + (y - cy).powi(2)) / reach.powi(2)).exp()
+}
+
+/// Présentation du premier lancement : une étape à la fois, sans menu, pour ne pas la confondre avec les paramètres.
 fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
     let steps = steps(facts.settings);
-    let name = |step: &Step| match step {
-        Step::Welcome => "Bienvenue",
-        Step::Modules => "Modules",
-        Step::Setup(card) => NAMES[*card],
-        Step::Done => "C’est prêt",
-    };
-    for (i, step) in steps.iter().enumerate() {
-        let dot = match i.cmp(&at) {
-            std::cmp::Ordering::Less => (2.6, ON),
-            std::cmp::Ordering::Equal => (2.6, HOT),
-            std::cmp::Ordering::Greater => (1.8, 0x4a4a51),
-        };
-        entry(s, 60.0 + i as f32 * 34.0, name(step), Some(dot), i == at, Action::Step(i));
-    }
     let Some(step) = steps.get(at) else { return };
-    let title = if *step == Step::Modules { "Choisis tes modules" } else { name(step) };
-    s.c.text(title, LEFT, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
-    if *step != Step::Modules {
-        stage(s, facts);
-    }
+    let middle = s.left + WIDE / 2.0;
     match step {
         Step::Welcome => {
-            s.c.text("De petits widgets sur ton bureau", LEFT, 266.0, 15.0, Semibold, ON, 0.0, WIDE);
-            s.notes(292.0, &[
-                ("L’heure, la météo, ton agenda, ta musique : tout se pose derrière", false),
-                ("tes fenêtres et se fait oublier.", false),
-                ("", false),
-                ("Choisis ce qui te sert, puis règle-le. Ça prend une minute.", false),
-            ]);
+            let (fx, fy) = (284.0, 168.0);
+            // La luciole arrive de la gauche et laisse une traînée.
+            let path = |x: f32| fy + 52.0 * ((fx - x) / 46.0).sin() * ((fx - x) / 200.0).clamp(0.0, 1.0);
+            dots(&mut s.c, 64.0, 33, |x, y| match glow(x, y, fx, fy, 128.0) {
+                _ if (x - fx).hypot(y - fy) < 20.0 => -1.0,
+                near if x < fx => near.max(0.9 * x / fx * (-((y - path(x)) / 7.0).powi(2)).exp()),
+                near => near,
+            });
+            s.c.disc(fx, fy, 12.0, HOT);
+            s.center(378.0, 26.0, true, "Bienvenue");
+            s.center(410.0, 13.0, false, "L’heure, la météo, ton agenda, ta musique :");
+            s.center(430.0, 13.0, false, "de petits widgets qui se font oublier sur ton bureau.");
         }
         Step::Modules => {
-            let about = |card: usize| match card {
-                MUSIC => "Spotify : pochette, lecture et volume",
-                CLOCK => "L’heure et la date",
-                WEATHER => "Le temps qu’il fait et la pluie à venir",
-                AGENDA => "Tes rendez-vous Google et Outlook",
-                NOTIFICATIONS => "Discord, Slack, Teams et les autres",
-                GITHUB if !s.panel.gh => "Tes contributions. Demande l’outil gh, absent de ce PC",
-                GITHUB => "Tes contributions des onze dernières semaines",
-                _ if !s.panel.claude => "Ton usage. Demande Claude Code, absent de ce PC",
-                _ => "Ton usage de la session et de la semaine",
-            };
-            for (card, title) in NAMES.iter().enumerate() {
-                s.switch(60.0 + card as f32 * 50.0, None, title, about(card), !facts.settings.hidden[card], Action::Show(card));
+            s.center(84.0, 20.0, true, "Choisis tes modules");
+            s.center(107.0, 12.0, false, "Voici leur place sur ton bureau. Allume ceux qui te servent.");
+            let half = (WIDE - 8.0) / 2.0;
+            let tiles = [
+                (MUSIC, 0, 0.0, WIDE, "Spotify : pochette, lecture et volume"),
+                (CLOCK, 1, 0.0, half, "L’heure et la date"),
+                (WEATHER, 1, half + 8.0, half, "Le ciel et la pluie à venir"),
+                (AGENDA, 2, 0.0, WIDE, "Tes rendez-vous Google et Outlook"),
+                (NOTIFICATIONS, 3, 0.0, WIDE, "Discord, Slack, Teams et les autres"),
+                (GITHUB, 4, 0.0, half, if s.panel.gh { "Tes contributions" } else { "Outil gh absent" }),
+                (CLAUDE, 4, half + 8.0, half, if s.panel.claude { "Ton usage" } else { "Claude Code absent" }),
+            ];
+            for (card, row, x, w, detail) in tiles {
+                s.tile(s.left + x, 126.0 + row as f32 * (TILE + 8.0), w, NAMES[card], detail, !facts.settings.hidden[card], Action::Show(card));
             }
         }
-        Step::Setup(card) => setup(s, facts, *card, ROWS - 4.0),
+        Step::Setup(card) => {
+            dots(&mut s.c, 60.0, 22, |x, y| 0.75 * glow(x, y, middle, 144.0, facts.card.as_ref().map_or(150.0, |c| c.w as f32 * 0.5 + 100.0)));
+            if let Some(image) = &facts.card {
+                s.c.paste(image, middle as i32 - image.w / 2, 70, 1.0);
+            }
+            let title = match *card {
+                WEATHER => "Où es-tu ?",
+                AGENDA => "Relie tes agendas",
+                NOTIFICATIONS => "Qui peut te prévenir ?",
+                _ => "Relie ton GitHub",
+            };
+            s.center(262.0, 20.0, true, title);
+            setup(s, facts, *card, 276.0);
+        }
         Step::Done => {
-            s.c.text("Luciole est prête", LEFT, 266.0, 15.0, Semibold, ON, 0.0, WIDE);
-            s.notes(292.0, &[("Son icône est près de l’horloge, avec les icônes masquées (^).", false), ("Clique dessus, puis sur « Paramètres », pour tout changer plus tard.", false)]);
-            s.rule(330.0);
-            s.switch(331.0, None, "Lancer avec Windows", "", s.panel.startup, Action::Startup);
+            desktop(s, facts);
+            s.center(330.0, 26.0, true, "C’est prêt");
+            s.center(360.0, 13.0, false, "Le point orange est l’icône de Luciole, près de l’horloge,");
+            s.center(380.0, 13.0, false, "parfois derrière la flèche ^. Clique dessus pour tout régler.");
+            s.rule(408.0);
+            s.switch(409.0, None, "Lancer avec Windows", "", s.panel.startup, Action::Startup);
+            s.rule(453.0);
         }
     }
-    let next = match step {
-        Step::Welcome => "Commencer",
-        Step::Done => "Terminer",
-        _ => "Suivant",
-    };
-    if at > 0 {
-        let w = (measure("Retour", 12.0, Semibold) + 24.0).ceil();
-        s.button(LEFT + w, FOOT, "Retour", false, Action::Back);
+
+    // Avancement : un point par étape, cliquable.
+    for i in 0..steps.len() {
+        let x = middle + (i as f32 - (steps.len() - 1) as f32 / 2.0) * 18.0;
+        let (r, color) = match i.cmp(&at) {
+            _ if s.hot(Action::Step(i)) && i != at => (3.0, ON),
+            std::cmp::Ordering::Less => (2.4, ON),
+            std::cmp::Ordering::Equal => (3.6, HOT),
+            std::cmp::Ordering::Greater => (1.8, 0x5a5a62),
+        };
+        s.c.disc(x, 32.0, r, color);
+        s.zone(Action::Step(i), x - 9.0, 16.0, 18.0, 32.0);
     }
-    s.button(RIGHT, FOOT, next, true, Action::Next);
+    if at > 0 {
+        let color = if s.hot(Action::Back) { ON } else { DIM };
+        for i in -2..=2i32 {
+            s.c.disc(24.0 + i.abs() as f32 * 3.0, 32.0 + i as f32 * 3.0, 1.3, color);
+        }
+        s.zone(Action::Back, 12.0, 16.0, 32.0, 32.0);
+    }
+    // Une étape pas encore remplie se passe d'un bouton discret, qui laisse la vedette au réglage.
+    let (title, strong) = match step {
+        Step::Welcome => ("Commencer", true),
+        Step::Done => ("Terminer", true),
+        Step::Setup(WEATHER) if facts.settings.city.is_none() => ("Plus tard", false),
+        Step::Setup(AGENDA) if facts.linked == [false; 2] => ("Plus tard", false),
+        Step::Setup(GITHUB) if !s.panel.gh => ("Plus tard", false),
+        _ => ("Suivant", true),
+    };
+    let (back, ink) = match s.hot(Action::Next) {
+        hot if strong => (if hot { 0xd0d0d6 } else { ON }, INK),
+        hot => (if hot { HOVER } else { RAISED }, ON),
+    };
+    s.c.pill(s.left, 492.0, WIDE, 44.0, 12.0, back);
+    s.c.text(title, middle, 519.0, 14.0, Semibold, ink, 0.5, WIDE);
+    s.zone(Action::Next, s.left - 2.0, 490.0, WIDE + 4.0, 48.0);
+}
+
+/// Un écran en points : les cartes choisies à leur place, la barre des tâches, et l'icône de Luciole en orange.
+fn desktop(s: &mut Sheet, facts: &Facts) {
+    let places = crate::layout(std::array::from_fn(|card| !facts.settings.hidden[card]));
+    let (left, top, step) = (92.0, 74.0, 8.0);
+    let lit = |col: i32, row: i32| {
+        places.iter().enumerate().any(|(card, place)| {
+            let Some((line, x)) = place else { return false };
+            let (from, wide) = (25 + if *x > 0 { 4 } else { 0 }, if crate::WIDTHS[card] < crate::COLUMN { 3 } else { 7 });
+            (from..from + wide).contains(&col) && (1 + line * 4..4 + line * 4).contains(&row)
+        })
+    };
+    s.c.pill(left - 12.0, top - 12.0, 32.0 * step + 24.0, 22.0 * step + 24.0, 12.0, OFF);
+    s.c.pill(left - 11.0, top - 11.0, 32.0 * step + 22.0, 22.0 * step + 22.0, 11.0, INK);
+    for i in 0..33 * 23 {
+        let (col, row) = (i % 33, i / 33);
+        let (r, color) = match row {
+            22 if col == 28 => (3.4, HOT),
+            22 if (30..32).contains(&col) || (13..20).contains(&col) => (1.8, DIM),
+            21 | 22 => continue,
+            _ if lit(col, row) => (2.8, ON),
+            _ => (0.8, 0x2b2b30),
+        };
+        s.c.disc(left + col as f32 * step, top + row as f32 * step, r, color);
+    }
 }
 
 /// Colonne de gauche : une ligne par carte. Le point dit si elle est affichée, ou en orange si elle a besoin d'aide.
@@ -538,7 +646,7 @@ fn rail(s: &mut Sheet, facts: &Facts) {
         };
         entry(s, 60.0 + card as f32 * 34.0, name, Some(dot), s.panel.page == card, Action::Page(card));
     }
-    let y = HEIGHT as f32 - 48.0;
+    let y = SETTINGS.1 as f32 - 48.0;
     entry(s, y, "Général", None, s.panel.page == GENERAL, Action::Page(GENERAL));
     let update = matches!(facts.version, Version::Ready(_));
     s.c.text(VERSION, 154.0, y + 20.5, 11.0, Regular, if update { HOT } else { DIM }, 1.0, 60.0);
@@ -546,18 +654,18 @@ fn rail(s: &mut Sheet, facts: &Facts) {
 
 /// Aperçu : la vraie carte sur un bout de bureau, estompée si elle est cachée.
 fn stage(s: &mut Sheet, facts: &Facts) {
-    s.c.pill(LEFT, 56.0, WIDE, 172.0, 10.0, 0x141416);
+    s.c.pill(s.left, 56.0, WIDE, 172.0, 10.0, 0x141416);
     for i in 0..46 * 20 {
         s.c.disc(208.0 + (i % 46) as f32 * 8.0, 66.0 + (i / 46) as f32 * 8.0, 0.8, 0x2b2b30);
     }
     match &facts.card {
-        Some(card) => s.c.paste(card, LEFT as i32 + (WIDE as i32 - card.w) / 2, 68, if facts.settings.hidden[s.panel.page] { 0.3 } else { 1.0 }),
+        Some(card) => s.c.paste(card, s.left as i32 + (WIDE as i32 - card.w) / 2, 68, if facts.settings.hidden[s.panel.page] { 0.3 } else { 1.0 }),
         None => mark(&mut s.c, 354.0, 108.0, 34.0, 11.0),
     }
 }
 
 fn weather(s: &mut Sheet, facts: &Facts, y: f32) {
-    s.c.text("Ville", LEFT, y + 21.0, 12.0, Regular, DIM, 0.0, 200.0);
+    s.c.text("Ville", s.left, y + 21.0, 12.0, Regular, DIM, 0.0, 200.0);
     s.field(y + 30.0, WIDE, "Cherche une ville");
     let region = facts.settings.city.as_ref().map_or("Écris les premières lettres, puis choisis dans la liste.", |c| &c.region);
     let (below, list_top) = (y + 88.0, y + 70.0);
@@ -571,12 +679,12 @@ fn weather(s: &mut Sheet, facts: &Facts, y: f32) {
             for (i, city) in list.iter().enumerate() {
                 let (action, y) = (Action::City(i), list_top + i as f32 * 30.0);
                 if s.hot(action) || s.panel.focus == Some(action) {
-                    s.c.pill(LEFT, y, WIDE, 30.0, 8.0, RAISED);
+                    s.c.pill(s.left, y, WIDE, 30.0, 8.0, RAISED);
                 }
                 let w = measure(&city.name, 13.0, Regular).min(200.0);
-                s.c.text(&city.name, LEFT + 12.0, y + 19.5, 13.0, Regular, ON, 0.0, 200.0);
-                s.c.text(&city.region, LEFT + 20.0 + w, y + 19.5, 12.0, Regular, DIM, 0.0, WIDE - 32.0 - w);
-                s.zone(action, LEFT, y, WIDE, 30.0);
+                s.c.text(&city.name, s.left + 12.0, y + 19.5, 13.0, Regular, ON, 0.0, 200.0);
+                s.c.text(&city.region, s.left + 20.0 + w, y + 19.5, 12.0, Regular, DIM, 0.0, WIDE - 32.0 - w);
+                s.zone(action, s.left, y, WIDE, 30.0);
             }
         }
     }
@@ -591,8 +699,8 @@ fn agenda(s: &mut Sheet, facts: &Facts, top: f32) {
             _ if linked => "Relié",
             _ => "Pas relié",
         };
-        s.label(LEFT, y, 120.0, service, state, if refused { HOT } else { DIM });
-        let left = s.button(RIGHT, y + 8.0, if linked && !refused { "Remplacer" } else { "Coller le lien" }, !linked || refused, Action::Paste(i));
+        s.label(s.left, y, 120.0, service, state, if refused { HOT } else { DIM });
+        let left = s.button(s.right(), y + 8.0, if linked && !refused { "Remplacer" } else { "Coller le lien" }, !linked || refused, Action::Paste(i));
         if linked {
             let sure = s.panel.confirm == Some(i);
             s.button(left - 8.0, y + 8.0, if sure { "Confirmer le retrait" } else { "Retirer" }, false, Action::Remove(i));
@@ -613,17 +721,17 @@ fn agenda(s: &mut Sheet, facts: &Facts, top: f32) {
 
 fn github(s: &mut Sheet, facts: &Facts, y: f32) {
     if !s.panel.gh {
-        s.label(LEFT, y, 250.0, "Outil gh introuvable", "La carte lit GitHub avec l’outil officiel gh", HOT);
-        s.button(RIGHT, y + 8.0, "L’installer", true, Action::Tool(GITHUB));
+        s.label(s.left, y, 250.0, "Outil gh introuvable", "La carte lit GitHub avec l’outil officiel gh", HOT);
+        s.button(s.right(), y + 8.0, "L’installer", true, Action::Tool(GITHUB));
         s.notes(y + 72.0, &[("Une fois installé, connecte-le avec la commande « gh auth login »,", false), ("puis rouvre cette fenêtre.", false)]);
         return;
     }
     let below = y + 88.0;
-    s.c.text("Compte suivi", LEFT, y + 21.0, 12.0, Regular, DIM, 0.0, 200.0);
+    s.c.text("Compte suivi", s.left, y + 21.0, 12.0, Regular, DIM, 0.0, 200.0);
     let changed = s.panel.field.text.trim() != facts.settings.github;
     let mut w = WIDE;
     if changed {
-        w = s.button(RIGHT, y + 34.0, "Valider", true, Action::Apply) - 8.0 - LEFT;
+        w = s.button(s.right(), y + 34.0, "Valider", true, Action::Apply) - 8.0 - s.left;
     }
     s.field(y + 30.0, w, "Ton compte connecté");
     let known = facts.login.map(|l| format!("Contributions de {l}."));
@@ -673,7 +781,7 @@ mod tests {
             let (image, zones) = view(panel, &facts);
             cards::tests::save(name, &image);
             for (i, a) in zones.iter().enumerate() {
-                assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= WIDTH as f32 && a.y + a.h <= HEIGHT as f32, "{name} : {:?} dépasse", a.action);
+                assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= size(panel).0 as f32 && a.y + a.h <= size(panel).1 as f32, "{name} : {:?} dépasse", a.action);
                 assert_eq!(hit(&zones, (a.x + a.w / 2.0) as i32, (a.y + a.h / 2.0) as i32), Some(a.action), "{name} : zone recouverte");
                 assert!(zones[..i].iter().all(|b| a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y), "{name} : {:?} chevauche", a.action);
             }
@@ -715,6 +823,11 @@ mod tests {
                 check(&format!("{name}-{i}"), &p, facts(p.page, settings, &Agenda::Missing, [false; 2], &[]));
             }
         }
+        let mut p = Panel { keys: true, focus: Some(Action::Show(GITHUB)), hover: Some(Action::Show(WEATHER)), ..Default::default() };
+        p.step(1, &odd);
+        check("accueil-choix", &p, facts(GENERAL, &odd, &ready, [false; 2], &[]));
+        p.step(5, &odd);
+        check("accueil-fin", &p, facts(GENERAL, &odd, &ready, [false; 2], &[]));
         let mut p = Panel { gh: true, ..Default::default() };
         p.step(2, &base);
         p.search = Search::Found(vec![city("Nantes", "Loire-Atlantique, France"); 4]);
