@@ -141,7 +141,7 @@ fn make_shortcut(exe: &Path) -> windows::core::Result<()> {
 }
 
 pub fn uninstall(quiet: bool) {
-    if !data_dir().is_absolute() || !quiet && message("Désinstaller Luciole ?\n\nTes paramètres et tes liens d’agenda seront aussi effacés de ce PC.", MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if !data_dir().is_absolute() || !quiet && message("Désinstaller Luciole ?\n\nTes paramètres, tes liens d’agenda et tes clés seront aussi effacés de ce PC.", MB_YESNO | MB_ICONQUESTION) != IDYES {
         return;
     }
     stop_running();

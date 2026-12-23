@@ -2,10 +2,16 @@
 //! Les liens d'agenda restent à part, dans `agenda.txt`.
 
 use crate::layout::Layout;
-use crate::{COUNT, data_dir};
+use crate::usage::{Asleep, SOURCES};
+use crate::{AI, COUNT, data_dir};
 
 /// Nom de chaque carte, dans l'ordre de leurs numéros ; sert aussi dans le fichier.
-pub const NAMES: [&str; COUNT] = ["Musique", "Heure", "Météo", "Agenda", "Notifications", "GitHub", "Claude"];
+pub const NAMES: [&str; COUNT] = ["Musique", "Heure", "Météo", "Agenda", "Notifications", "GitHub", "IA"];
+
+/// Carte qui porte ce nom dans le fichier. Jusqu'à la 1.8, l'IA était toujours Claude.
+pub fn card(name: &str) -> Option<usize> {
+    NAMES.iter().position(|n| *n == name).or((name == "Claude").then_some(AI))
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct City {
@@ -26,6 +32,7 @@ pub struct Settings {
     pub city: Option<City>,
     /// Compte GitHub à suivre ; vide pour celui qui est connecté.
     pub github: String,
+    pub asleep: Asleep,
     /// La présentation du premier lancement a été vue.
     pub welcomed: bool,
     /// Dernière version annoncée par une notification, pour ne le faire qu'une fois.
@@ -49,7 +56,8 @@ impl Settings {
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())) {
             let named = |name: &str| value.split(',').any(|v| v.trim() == name);
             match key {
-                "cachées" => s.hidden = NAMES.map(named),
+                "cachées" => value.split(',').filter_map(|v| card(v.trim())).for_each(|card| s.hidden[card] = true),
+                "ia éteintes" => s.asleep = Asleep(SOURCES.each_ref().map(|source| named(source.name))),
                 "coin" => s.layout.read_corner(value),
                 "places" => s.layout.read_places(value),
                 "muettes" => {
@@ -89,6 +97,7 @@ impl Settings {
             ("muettes", self.muted.iter().map(|m| clean(m)).collect::<Vec<_>>().join(" | ")),
             ("ville", city),
             ("github", self.github.clone()),
+            ("ia éteintes", list(&SOURCES.each_ref().map(|s| s.name), &self.asleep.0)),
             ("présentation", if self.welcomed { "vue" } else { "" }.into()),
             ("annoncée", self.announced.clone()),
         ];
@@ -115,6 +124,9 @@ mod tests {
         s.github = "un-compte".into();
         s.layout = s.layout.resize([true; COUNT], (11, 6), 1, true).corner([true; COUNT], (11, 6), true, false);
         (s.welcomed, s.announced) = (true, "1.2.0".into());
+        s.asleep = Asleep([false; SOURCES.len()]);
+        assert_eq!(Settings::parse(&s.write()), s);
+        (s.asleep.0[0], s.asleep.0[7]) = (true, true);
         assert_eq!(Settings::parse(&s.write()), s);
     }
 
@@ -123,6 +135,9 @@ mod tests {
         assert_eq!(Settings::parse(""), Settings::default());
         assert_eq!(Settings::parse("muettes = Discord, Teams, Autres applications").muted, ["Discord", "Teams"]);
         assert_eq!(Settings::parse("ville = 95 | 0 | X | Y\nville = a | b\ngithub = pas valide\ncachées = Inconnue\nn’importe quoi"), Settings::default());
+        let old = Settings::parse("cachées = Musique, Claude\nplaces = Claude 1 1 2 | Heure 0 0 1");
+        assert!(old.hidden[AI] && old.hidden[0] && old.layout.places[AI].wide);
+        assert_eq!(old.asleep, Asleep::default());
         let s = Settings { city: Some(City { name: "a|b\nc".into(), region: String::new(), latitude: 1.0, longitude: 2.0 }), ..Default::default() };
         assert_eq!(Settings::parse(&s.write()).city.unwrap().name, "a b c");
     }

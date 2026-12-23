@@ -2,7 +2,7 @@
 
 use crate::agenda::{self, Event};
 use crate::draw::{Canvas, DIM, HOT, INNER, Logo, OFF, ON, Weight::*, measure, wrap};
-use crate::usage::Usage;
+use crate::usage::{Asleep, Failure, Money, SOURCES, Span, State, States, Usage, Window, shown};
 use crate::{AGENDA, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
 pub const COVER_CELLS: usize = 41 * 41;
@@ -60,10 +60,11 @@ fn week_number(day: i64, year: i64) -> i64 {
     (thursday - first) / 7 + 1
 }
 
+const MONTHS: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+
 /// En large : le jour en toutes lettres et le mois en points, un par jour.
 fn month(c: &mut Canvas, m: &Moment) {
     const DAYS: [&str; 7] = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"];
-    const MONTHS: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
     let (year, month, day) = (i64::from(m.year), i64::from(m.month.clamp(1, 12)), i64::from(m.day));
     let first = agenda::days(year, month, 1);
     let next = if month == 12 { agenda::days(year + 1, 1, 1) } else { agenda::days(year, month + 1, 1) };
@@ -517,46 +518,117 @@ pub fn github(g: Option<&GitHub>, wide: bool) -> Canvas {
     c
 }
 
-/// Pourcentages affichés à l'instant `now` (minutes locales) : une fenêtre expirée repart de zéro.
-pub fn usage_now(u: &Usage, now: i64) -> (Option<u32>, Option<u32>) {
-    let at = |w: Option<(u32, i64)>| w.map(|(p, reset)| if now >= reset { 0 } else { p.min(100) });
-    (at(u.session), at(u.week))
+/// Une ligne du détail d'une IA : une limite avec sa part consommée, ou une somme.
+struct Line {
+    name: &'static str,
+    value: String,
+    part: Option<u32>,
+    until: String,
 }
 
-/// En large : la même chose en deux lignes, avec l'heure où chaque compteur repart de zéro.
-fn limits(c: &mut Canvas, parts: [(&str, Option<u32>, String); 2]) {
-    for (i, (name, part, until)) in parts.into_iter().enumerate() {
-        let top = 14.0 + i as f32 * 62.0;
-        let color = if part.is_some_and(|p| p >= 80) { HOT } else { ON };
-        c.text(name, 166.0, top + 13.0, 13.0, Semibold, ON, 0.0, 80.0);
-        c.text(&part.map_or("--".into(), |p| format!("{p} %")), 294.0, top + 13.0, 13.0, Semibold, color, 1.0, 60.0);
-        for dot in 0..18 {
-            let lit = part.is_some_and(|p| dot * 100 < p * 18);
-            c.disc(168.5 + dot as f32 * 7.24, top + 27.0, 2.3, if lit { color } else { OFF });
-        }
-        c.text(&until, 166.0, top + 46.0, 11.0, Regular, DIM, 0.0, 128.0);
+/// Part consommée à l'instant `now` (minutes locales) : une limite expirée repart de zéro.
+fn part(w: &Window, now: i64) -> u32 {
+    if now >= w.reset { 0 } else { w.used }
+}
+
+/// La limite la plus entamée : c'est elle qui bloquera la première.
+fn peak(state: &State, now: i64) -> Option<(&'static str, u32)> {
+    state.usage.as_ref()?.windows.iter().map(|w| (w.span.name(), part(w, now))).max_by_key(|(_, p)| *p)
+}
+
+fn lines(usage: &Usage, now: i64) -> Vec<Line> {
+    let window = |w: &Window| Line { name: w.span.name(), value: format!("{} %", part(w, now)), part: Some(part(w, now)), until: until(w, now) };
+    let money = usage.money.iter().map(|m| Line { name: if m.left { "Reste" } else { "Ce mois" }, value: price(m), part: None, until: String::new() });
+    usage.windows.iter().map(window).chain(money).collect()
+}
+
+/// « 14,20 » ou « 1 240 » : les centimes ne comptent plus au-delà de cent.
+fn amount(n: f64) -> String {
+    let cents = (n * 100.0).round() as i64;
+    let sign = if cents < 0 { "-" } else { "" };
+    match cents.abs() {
+        c @ ..10_000 => format!("{sign}{},{:02}", c / 100, c % 100),
+        c => match (c + 50) / 100 {
+            n @ ..1000 => format!("{sign}{n}"),
+            n @ ..1_000_000 => format!("{sign}{} {:03}", n / 1000, n % 1000),
+            n => format!("{sign}{} M", n / 1_000_000),
+        },
     }
 }
 
-/// « jusqu'à 17:40 », ou « jusqu'à lundi 9:00 » pour la semaine. Rien si la fenêtre n'a pas commencé ou vient de finir.
-fn until(window: Option<(u32, i64)>, now: i64, long: bool) -> String {
+fn price(m: &Money) -> String {
+    format!("{} {}", amount(m.amount), m.sign)
+}
+
+/// « jusqu'à 17:40 », « jusqu'à lundi 9:00 », ou une date si c'est plus loin. Rien si la limite n'a pas commencé ou vient de finir.
+fn until(w: &Window, now: i64) -> String {
     const DAYS: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
-    match window {
-        Some((_, reset)) if reset > now && reset < i64::MAX => {
-            let day = if long { format!("{} ", DAYS[agenda::weekday(reset.div_euclid(1440)) as usize]) } else { String::new() };
-            format!("jusqu’à {day}{}", clock_text(reset))
+    let day = w.reset.div_euclid(1440);
+    match w.reset.saturating_sub(now) {
+        _ if w.reset == i64::MAX => String::new(),
+        ..=0 => String::new(),
+        _ if matches!(w.span, Span::Session | Span::Day) => format!("jusqu’à {}", clock_text(w.reset)),
+        ..=10_080 => format!("jusqu’à {} {}", DAYS[agenda::weekday(day) as usize], clock_text(w.reset)),
+        _ => {
+            let (_, month, day) = agenda::date(day);
+            format!("jusqu’au {day}{} {}", if day == 1 { "er" } else { "" }, MONTHS[month as usize - 1])
         }
-        _ => String::new(),
     }
 }
 
-/// `now` : minute locale.
-pub fn claude(usage: &Usage, now: i64, wide: bool) -> Canvas {
-    let (session, week) = usage_now(usage, now);
-    let mut c = card(wide);
-    if wide {
-        limits(&mut c, [("Session", session, until(usage.session, now, false)), ("Semaine", week, until(usage.week, now, true))]);
+/// Une IA en deux mots : sa limite la plus entamée, ou sa somme.
+pub fn summary(usage: &Usage, now: i64) -> String {
+    let limit = usage.windows.iter().map(|w| (part(w, now), w.span.name())).max_by_key(|(p, _)| *p).map(|(p, name)| format!("{name} : {p} %"));
+    let money = usage.money.iter().map(|m| format!("{} {}", price(m), if m.left { "restants" } else { "ce mois" }));
+    limit.into_iter().chain(money).collect::<Vec<_>>().join(", ")
+}
+
+/// Ce qui empêche de lire une IA, ou l'attente du premier relevé.
+fn trouble(state: &State) -> (&'static str, u32) {
+    match state.failure {
+        Some(Failure::Refused) => ("clé refusée", HOT),
+        Some(_) => ("ne répond pas", DIM),
+        None => ("lecture…", DIM),
     }
+}
+
+fn heat(part: Option<u32>) -> u32 {
+    if part.is_some_and(|p| p >= 80) { HOT } else { ON }
+}
+
+fn bar(c: &mut Canvas, x: f32, y: f32, w: f32, r: f32, part: Option<u32>) {
+    let count = (w / 7.1) as u32;
+    let step = (w - 2.0 * r - 0.4) / (count - 1) as f32;
+    for dot in 0..count {
+        let lit = part.is_some_and(|p| dot * 100 < p * count);
+        c.disc(x + r + 0.2 + dot as f32 * step, y, r, if lit { heat(part) } else { OFF });
+    }
+}
+
+/// Une limite sur trois niveaux : sa part, sa barre, et l'heure où elle repart de zéro.
+fn gauge(c: &mut Canvas, x: f32, top: f32, line: &Line, end: f32) {
+    c.text(line.name, x, top + 13.0, 13.0, Semibold, ON, 0.0, 70.0);
+    c.text(&line.value, x + 128.0, top + 13.0, 13.0, Semibold, heat(line.part), 1.0, 80.0);
+    if line.part.is_some() {
+        bar(c, x, top + 27.0, 128.0, 2.3, line.part);
+    }
+    c.text(&line.until, x, top + end, 11.0, Regular, DIM, 0.0, 128.0);
+}
+
+/// Une somme en grand, avec sa légende.
+fn sum(c: &mut Canvas, x: f32, y: f32, m: &Money, max: i32) {
+    let text = amount(m.amount).replace(' ', "");
+    let cells: i32 = text.chars().map(|ch| match ch { ',' => 3, '-' => 4, _ => 6 }).sum::<i32>() - 1;
+    let step = [4, 3].into_iter().find(|s| cells * s <= max).unwrap_or(2);
+    match text.ends_with('M') {
+        true => c.text(&price(m), x, y + 24.0, 22.0, Semibold, ON, 0.0, max as f32),
+        false => c.digits(&text, x as i32, y as i32 + (4 - step) * 4, step, step - 1, ON),
+    }
+    c.text(&format!("{} {}", m.sign, if m.left { "restants" } else { "ce mois" }), x, y + 50.0, 12.0, Regular, DIM, 0.0, max as f32);
+}
+
+/// Deux anneaux, la première limite dehors et la suivante dedans, avec la part de la première au milieu.
+fn rings(c: &mut Canvas, name: &str, parts: &[Option<u32>]) {
     let mut ring = |n: u32, radius: f32, r: f32, part: Option<u32>, color: u32| {
         let part = part.unwrap_or(0);
         for i in 0..n {
@@ -565,18 +637,205 @@ pub fn claude(usage: &Usage, now: i64, wide: bool) -> Canvas {
             c.disc(74.0 + radius * a.cos(), 74.0 + radius * a.sin(), r, if !lit { OFF } else if part >= 80 { HOT } else { color });
         }
     };
-    ring(48, 61.0, 2.2, session, ON);
-    ring(40, 51.0, 1.7, week, DIM);
-    let (text, width) = match session {
+    let first = parts.first().copied().flatten();
+    ring(48, 61.0, 2.2, first, ON);
+    if let Some(second) = parts.get(1) {
+        ring(40, 51.0, 1.7, *second, DIM);
+    }
+    let (text, width) = match first {
         Some(p) => (p.to_string(), p.to_string().len() as i32 * 24 - 4),
         None => ("--".into(), 28),
     };
-    c.digits(&text, 74 - width / 2 - if session.is_some() { 5 } else { 0 }, 56, 4, 3, if session.is_some() { ON } else { OFF });
-    if session.is_some() {
+    c.digits(&text, 74 - width / 2 - if first.is_some() { 5 } else { 0 }, 56, 4, 3, if first.is_some() { ON } else { OFF });
+    if first.is_some() {
         c.text("%", (74 + width / 2) as f32 - 1.0, 83.0, 12.0, Regular, DIM, 0.0, 20.0);
     }
-    c.text("Claude", 74.0, 102.0, 12.0, Regular, DIM, 0.5, 80.0);
+    c.text(name, 74.0, 102.0, 12.0, Regular, DIM, 0.5, 80.0);
+}
+
+/// Rangées par colonne, leur hauteur, et le haut de la première.
+fn rows(count: usize, wide: bool) -> (usize, f32, f32) {
+    match if wide { count.div_ceil(2) } else { count } {
+        ..=2 => (2, 62.0, 16.0),
+        3 => (3, 41.0, 18.0),
+        _ => (4, 31.0, 15.0),
+    }
+}
+
+/// Les IA qui tiennent sur la carte. Une petite montre les quatre plus entamées, sans changer leur ordre.
+fn fitting<'a>(shown: &[(usize, &'a State)], now: i64, wide: bool) -> Vec<(usize, &'a State)> {
+    let mut list = shown.to_vec();
+    if !wide && list.len() > 4 {
+        list.sort_by_key(|(_, s)| std::cmp::Reverse(peak(s, now).map(|(_, p)| p)));
+        list.truncate(4);
+        list.sort_by_key(|(i, _)| *i);
+    }
+    list
+}
+
+/// Une IA parmi d'autres : son nom, sa limite la plus entamée, et la barre qui va avec.
+fn row(c: &mut Canvas, x: f32, top: f32, w: f32, pitch: f32, (source, state): (usize, &State), now: i64) {
+    let (size, base, under, r) = match pitch as i32 {
+        62 => (13.0, 13.0, 27.0, 2.3),
+        41 => (13.0, 12.0, 25.0, 2.1),
+        _ => (12.0, 11.0, 21.5, 1.7),
+    };
+    let (peak, money) = (peak(state, now), state.usage.as_ref().and_then(|u| u.money.as_ref()));
+    let value = match (peak, money) {
+        (Some((_, p)), _) => format!("{p} %"),
+        (None, Some(m)) => price(m),
+        (None, None) => "--".into(),
+    };
+    let color = if peak.is_none() && money.is_none() { DIM } else { heat(peak.map(|(_, p)| p)) };
+    c.text(SOURCES[source].name, x, top + base, size, Semibold, ON, 0.0, w - measure(&value, size, Semibold) - 6.0);
+    c.text(&value, x + w, top + base, size, Semibold, color, 1.0, w);
+    match (peak, money) {
+        (Some((name, p)), _) => {
+            bar(c, x, top + under, w, r, Some(p));
+            if pitch > 60.0 {
+                c.text(name, x, top + 44.0, 11.0, Regular, DIM, 0.0, w);
+            }
+        }
+        (None, Some(m)) => c.text(if m.left { "restants" } else { "ce mois" }, x + w, top + under + 3.0, size - 2.0, Regular, DIM, 1.0, w),
+        (None, None) => {
+            let (text, color) = trouble(state);
+            c.text(text, x, top + under + 3.0, size - 2.0, Regular, color, 0.0, w);
+        }
+    }
+}
+
+/// Les IA montrées (voir `usage::shown`), à la minute locale `now` : une seule prend toute la place, plusieurs se partagent la carte.
+pub fn ai(shown: &[(usize, &State)], now: i64, wide: bool) -> Canvas {
+    let mut c = card(wide);
+    let list = fitting(shown, now, wide);
+    match list[..] {
+        [] => message(&mut c, "Aucune IA", "Relie celles que tu utilises."),
+        [(source, State { failure: Some(Failure::Refused), .. })] => message(&mut c, SOURCES[source].name, "Clé refusée. Clique pour la remplacer."),
+        [(source, state)] => {
+            let name = SOURCES[source].name;
+            let none = Usage::default();
+            let usage = state.usage.as_ref().unwrap_or(&none);
+            match (&usage.windows[..], &usage.money) {
+                ([], Some(m)) => {
+                    c.text(name, 16.0, 27.0, 13.0, Semibold, ON, 0.0, 116.0);
+                    sum(&mut c, 16.0, 62.0, m, 116);
+                    if wide {
+                        let (title, detail) = if m.left { ("Crédit restant", "sur ton compte") } else { ("Dépensé", "depuis le 1er du mois") };
+                        two_lines(&mut c, 166.0, 60.0, 128.0, title, detail);
+                    }
+                }
+                ([], None) => {
+                    rings(&mut c, name, &[None, None]);
+                    if wide {
+                        c.text(trouble(state).0, 166.0, 78.0, 12.0, Regular, DIM, 0.0, 128.0);
+                    }
+                }
+                (windows, _) => {
+                    rings(&mut c, name, &windows.iter().map(|w| Some(part(w, now))).collect::<Vec<_>>());
+                    let lines = lines(usage, now);
+                    let first = if lines.len() == 1 { 45.0 } else { 14.0 };
+                    for (i, line) in lines.iter().take(2).enumerate().filter(|_| wide) {
+                        gauge(&mut c, 166.0, first + i as f32 * 62.0, line, 46.0);
+                    }
+                }
+            }
+        }
+        // Deux IA en large : toutes leurs limites y tiennent.
+        [_, _] if wide => {
+            for (i, (source, state)) in list.iter().enumerate() {
+                let x = 16.0 + i as f32 * 150.0;
+                c.text(SOURCES[*source].name, x, 27.0, 13.0, Semibold, DIM, 0.0, 128.0);
+                match &state.usage {
+                    Some(Usage { windows, money: Some(m) }) if windows.is_empty() => sum(&mut c, x, 62.0, m, 128),
+                    Some(usage) => lines(usage, now).iter().take(2).enumerate().for_each(|(i, line)| gauge(&mut c, x, 38.0 + i as f32 * 50.0, line, 42.0)),
+                    None => {
+                        let (text, color) = trouble(state);
+                        c.text(text, x, 51.0, 12.0, Regular, color, 0.0, 128.0);
+                    }
+                }
+            }
+        }
+        _ => {
+            let (per, pitch, first) = rows(list.len(), wide);
+            for (i, item) in list.into_iter().enumerate() {
+                let (x, w) = if wide { (16.0 + (i / per) as f32 * 150.0, 128.0) } else { (16.0, 116.0) };
+                row(&mut c, x, first + (i % per) as f32 * pitch, w, pitch, item, now);
+            }
+        }
+    }
     c
+}
+
+/// L'IA sous la souris.
+pub fn ai_hit(shown: &[(usize, &State)], now: i64, x: i32, y: i32, wide: bool) -> Option<usize> {
+    let list = fitting(shown, now, wide);
+    let right = usize::from(wide && x >= 155);
+    let at = match list.len() {
+        ..=1 => 0,
+        2 if wide => right,
+        n => {
+            let (per, pitch, first) = rows(n, wide);
+            right * per + (((y as f32 - first + 5.0) / pitch).max(0.0) as usize).min(per - 1)
+        }
+    };
+    list.get(at).map(|(source, _)| *source)
+}
+
+/// La carte ne dit pas tout : le détail se montre au passage de la souris.
+pub fn ai_brief(count: usize, wide: bool) -> bool {
+    if wide { count > 2 } else { count > 0 }
+}
+
+/// Le détail de chaque IA : toutes ses limites, et quand elles repartent de zéro.
+pub fn ai_details(shown: &[(usize, &State)], now: i64) -> Canvas {
+    const W: f32 = 356.0;
+    let all: Vec<(&str, &State, Vec<Line>)> = shown.iter().map(|(i, s)| (SOURCES[*i].name, *s, s.usage.as_ref().map_or(Vec::new(), |u| lines(u, now)))).collect();
+    // Une somme seule se lit à côté du nom.
+    let alone = |lines: &[Line]| matches!(lines, [Line { part: None, .. }]);
+    let height = |lines: &[Line]| if alone(lines) { 30.0 } else { 30.0 + lines.len() as f32 * 20.0 };
+    let mut c = Canvas::card(W as i32, 12 + all.iter().map(|(_, _, l)| height(l)).sum::<f32>() as i32);
+    let mut top = 6.0;
+    for (i, (name, state, lines)) in all.iter().enumerate() {
+        if i > 0 {
+            c.rect(16.0, top, W - 32.0, 1.0, 0x1d1d20);
+        }
+        let base = top + 20.0;
+        c.text(name, 16.0, base, 13.0, Semibold, ON, 0.0, 120.0);
+        let (note, color) = match (&state.usage, state.failure) {
+            (Some(_), None) => ("", DIM),
+            (Some(_), _) => ("ne répond plus, dernier relevé connu", DIM),
+            _ => trouble(state),
+        };
+        if alone(lines) {
+            let value = &lines[0].value;
+            c.text(value, W - 16.0, base, 13.0, Semibold, ON, 1.0, 120.0);
+            let label = if note.is_empty() { lines[0].name } else { "Dernier relevé connu" };
+            c.text(label, W - 24.0 - measure(value, 13.0, Semibold), base, 11.0, Regular, DIM, 1.0, 150.0);
+        } else {
+            c.text(note, W - 16.0, base, 11.0, Regular, color, 1.0, 220.0);
+            for (n, line) in lines.iter().enumerate() {
+                let y = base + 20.0 + n as f32 * 20.0;
+                c.text(line.name, 16.0, y, 12.0, Regular, DIM, 0.0, 54.0);
+                if line.part.is_some() {
+                    bar(&mut c, 74.0, y - 4.0, 92.0, 2.1, line.part);
+                }
+                c.text(&line.value, 212.0, y, 12.0, Semibold, heat(line.part), 1.0, 130.0);
+                c.text(&line.until, W - 16.0, y, 11.0, Regular, DIM, 1.0, 120.0);
+            }
+        }
+        top += height(lines);
+    }
+    c
+}
+
+/// Relevés d'exemple, pour la présentation.
+fn demo_ai(now: i64) -> States {
+    let mut all: States = std::array::from_fn(|_| State { usage: None, failure: Some(Failure::Missing) });
+    let window = |span, used, after| Window { span, used, reset: now + after };
+    all[0].receive(Ok(Usage { windows: vec![window(Span::Session, 42, 95), window(Span::Week, 61, 4 * 1440)], money: None }));
+    all[1].receive(Ok(Usage { windows: vec![window(Span::Session, 18, 210), window(Span::Week, 27, 3 * 1440)], money: None }));
+    all[4].receive(Ok(Usage { windows: Vec::new(), money: Some(Money { amount: 14.2, left: false, sign: '$' }) }));
+    all
 }
 
 /// Morceau d'exemple ; sa pochette est un simple dégradé, du rose au bleu.
@@ -620,13 +879,14 @@ pub fn example(card: usize, now: i64, wide: bool) -> Canvas {
             };
             github(Some(&GitHub { levels: (0..WEEKS * 7 - 4).map(|_| level()).collect(), today: 31, login: String::new() }), wide)
         }
-        _ => claude(&Usage { session: Some((42, now + 95)), week: Some((61, now + 4 * 1440)) }, now, wide),
+        _ => ai(&shown(&demo_ai(now), &Asleep::default()), now, wide),
     }
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::usage::Answer;
 
     pub fn save(name: &str, c: &Canvas) {
         let mut out = format!("P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", c.pw, c.ph).into_bytes();
@@ -641,7 +901,7 @@ pub mod tests {
     #[test]
     pub fn apercus() {
         let t = demo();
-        for (card, name) in ["musique", "horloge", "meteo", "agenda", "notifs", "github", "claude"].into_iter().enumerate() {
+        for (card, name) in ["musique", "horloge", "meteo", "agenda", "notifs", "github", "ia"].into_iter().enumerate() {
             save(&format!("{name}-une"), &example(card, 872, false));
             save(&format!("{name}-deux"), &example(card, 872, true));
         }
@@ -679,12 +939,7 @@ pub mod tests {
         save("notifs", &notifications(&[g("Discord", "Théo : tu montes une game ce soir ?", 4), g("Slack", "Léa a posté la maquette v3 dans #produit 🎉 et beaucoup de texte", 12), g("Teams", "Marc : on décale ?", 1)], true));
         save("notifs-autre", &notifications(&[g("PowerToys", "Mise à jour disponible", 1)], true));
         save("github", &example(GITHUB, 0, false));
-        let used = |session, week| Usage { session: Some((session, at(0, 17, 40))), week: Some((week, at(6, 9, 0))) };
-        save("claude", &claude(&used(42, 61), at(0, 14, 32), false));
-        save("claude-plein", &claude(&used(100, 85), at(0, 14, 32), false));
-        save("claude-rien", &claude(&Usage::default(), 0, false));
-        save("claude-rien-deux", &claude(&Usage::default(), 0, true));
-        save("claude-plein-deux", &claude(&used(100, 85), at(0, 14, 32), true));
+        apercus_ia();
         for wide in [false, true] {
             save(&format!("agenda-refus-{}", 1 + i32::from(wide)), &agenda(&Agenda::Ready(vec![], Some("Outlook")), at(0, 14, 32), wide));
             save(&format!("agenda-vide-{}", 1 + i32::from(wide)), &agenda(&Agenda::Ready(vec![], None), at(0, 7, 0), wide));
@@ -699,12 +954,68 @@ pub mod tests {
         save("meteo8", &weather(None, true, false));
     }
 
+    /// Toutes les compositions de la carte IA, d'aucune à huit, avec les chiffres les plus longs.
+    fn apercus_ia() {
+        let at = |d: i64, h: i64, m: i64| (agenda::days(2026, 12, 23) + d) * 1440 + h * 60 + m;
+        let now = at(0, 14, 32);
+        let limits = |list: &[(Span, u32, i64)]| Ok(Usage { windows: list.iter().map(|(span, used, reset)| Window { span: *span, used: *used, reset: *reset }).collect(), money: None });
+        let money = |amount, left, sign| Ok(Usage { windows: Vec::new(), money: Some(Money { amount, left, sign }) });
+        let answers = [
+            limits(&[(Span::Session, 42, at(0, 17, 40)), (Span::Week, 61, at(6, 9, 0))]),
+            limits(&[(Span::Session, 100, at(0, 16, 5)), (Span::Week, 85, at(7, 14, 0))]),
+            limits(&[(Span::Month, 10, at(9, 1, 0))]),
+            limits(&[(Span::Session, 5, at(0, 18, 0)), (Span::Week, 14, at(3, 20, 40))]),
+            money(14.2, false, '$'),
+            money(12480.0, false, '$'),
+            Ok(Usage { windows: vec![Window { span: Span::Month, used: 26, reset: i64::MAX }], money: Some(Money { amount: 74.5, left: true, sign: '$' }) }),
+            money(-110.4, true, '¥'),
+        ];
+        let state = |answer: &Answer| { let mut s = State::default(); s.receive(answer.clone()); s };
+        let states: States = std::array::from_fn(|i| state(&answers[i]));
+        let every: Vec<(usize, &State)> = states.iter().enumerate().collect();
+        let both = |name: &str, list: &[(usize, &State)]| {
+            for wide in [false, true] {
+                save(&format!("ia-{name}-{}", 1 + i32::from(wide)), &ai(list, now, wide));
+            }
+            if !list.is_empty() {
+                save(&format!("ia-{name}-detail"), &ai_details(list, now));
+            }
+        };
+        for (i, s) in &every {
+            both(&format!("seule{i}"), &[(*i, s)]);
+        }
+        for n in 0..=8 {
+            both(&format!("n{n}"), &every[..n]);
+        }
+        both("api", &every[4..]);
+        both("paire", &[every[0], every[4]]);
+        both("trio", &[every[0], every[2], every[6]]);
+        let (waiting, silent, refused) = (State::default(), state(&Err(Failure::Silent)), state(&Err(Failure::Refused)));
+        let mut late = states[0].clone();
+        late.receive(Err(Failure::Silent));
+        both("attente", &[(0, &waiting)]);
+        both("refus", &[(4, &refused)]);
+        both("muettes", &[(0, &late), (1, &silent), (4, &refused), (5, &waiting)]);
+        both("muettes-deux", &[(4, &refused), (5, &silent)]);
+
+        // Un clic tombe sur l'IA qu'on voit, et une petite carte garde les plus entamées.
+        assert_eq!([(20, 20), (140, 80), (75, 147)].map(|(x, y)| ai_hit(&every[..2], now, x, y, false)), [Some(0), Some(1), Some(1)]);
+        assert_eq!([(20, 100), (200, 5)].map(|(x, y)| ai_hit(&every[..2], now, x, y, true)), [Some(0), Some(1)]);
+        assert_eq!([(20, 2), (20, 147), (200, 2), (200, 60)].map(|(x, y)| ai_hit(&every, now, x, y, true)), [Some(0), Some(3), Some(4), Some(5)]);
+        assert_eq!([(20, 20), (200, 20), (200, 100)].map(|(x, y)| ai_hit(&every[..3], now, x, y, true)), [Some(0), Some(2), None]);
+        assert_eq!(fitting(&every, now, false).iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 3, 6]);
+        assert_eq!(ai_hit(&[], now, 5, 5, false), None);
+    }
+
     #[test]
-    fn usage_expire() {
-        let u = Usage { session: Some((42, 100)), week: Some((61, 500)) };
-        assert_eq!(usage_now(&u, 99), (Some(42), Some(61)));
-        assert_eq!(usage_now(&u, 100), (Some(0), Some(61)));
-        assert_eq!(usage_now(&Usage::default(), 0), (None, None));
+    fn limites_expirees() {
+        let w = |reset| Window { span: Span::Session, used: 42, reset };
+        assert_eq!([part(&w(100), 99), part(&w(100), 100), part(&w(i64::MAX), 0)], [42, 0, 42]);
+    }
+
+    #[test]
+    fn sommes() {
+        assert_eq!([0.0, -0.001, 0.42, 14.2, 99.994, 99.996, 412.5, 12480.0, -3.5, -1234.0, 2.5e6].map(amount), ["0,00", "0,00", "0,42", "14,20", "99,99", "100", "413", "12 480", "-3,50", "-1 234", "2 M"]);
     }
 
     #[test]
@@ -713,7 +1024,12 @@ pub mod tests {
         assert_eq!([(2026, 12, 23), (2027, 1, 3), (2027, 1, 4), (2024, 12, 30), (2026, 1, 1)].map(|(y, m, d)| week_number(agenda::days(y, m, d), y)), [52, 53, 1, 1, 1]);
         assert_eq!([&[1, 0, 2, 1][..], &[1, 0, 2, 1, 0], &[3, 0, 0], &[], &[1, 1]].map(streak), [2, 2, 0, 0, 2]);
         let now = agenda::days(2026, 12, 23) * 1440 + 600;
-        assert_eq!([until(Some((1, now + 100)), now, false), until(Some((1, now + 1440)), now, true), until(Some((1, now)), now, true), until(Some((1, i64::MAX)), now, false)], ["jusqu’à 11:40", "jusqu’à jeudi 10:00", "", ""]);
+        let end = |span, reset| until(&Window { span, used: 1, reset }, now);
+        assert_eq!([end(Span::Session, now + 100), end(Span::Week, now + 1440), end(Span::Month, now + 9 * 1440), end(Span::Week, now), end(Span::Session, i64::MAX)], ["jusqu’à 11:40", "jusqu’à jeudi 10:00", "jusqu’au 1er janvier", "", ""]);
+        // Les plus longues tiennent sous une barre et dans le détail.
+        for text in ["jusqu’à mercredi 17:40", "jusqu’au 28 septembre"] {
+            assert!(measure(text, 11.0, Regular) <= 120.0, "{text} : {}", measure(text, 11.0, Regular));
+        }
     }
 
     #[test]

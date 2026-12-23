@@ -1,7 +1,7 @@
 //! Météo, GitHub, agenda et notifications, dans un seul fil qui dort entre deux relevés.
 
 use std::cell::{OnceCell, RefCell};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -24,7 +24,8 @@ use crate::cards::{Agenda, GitHub, Group, HOURS, Sky, WEEKS, Weather};
 use crate::origin::Store;
 use crate::settings::{City, Settings};
 use crate::panel::GENERAL;
-use crate::{AGENDA, CLAUDE, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, update, usage};
+use crate::usage::Failure;
+use crate::{AGENDA, AI, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, update, usage};
 
 /// Sans console, et après tout le reste.
 const QUIET: u32 = 0x0800_0000 | 0x0000_4000; // CREATE_NO_WINDOW, BELOW_NORMAL_PRIORITY_CLASS
@@ -34,6 +35,8 @@ pub enum Ask {
     Everything,
     /// Relire une seule carte.
     Refresh(usize),
+    /// Relire une IA, ou toutes celles qui n'ont pas répondu.
+    Ai(Option<usize>),
     Settings(Settings),
     Notifications,
     /// Applications à proposer dans les paramètres.
@@ -45,6 +48,8 @@ pub enum Ask {
 /// Un relevé périodique. En cas d'échec on réessaie vite, puis de moins en moins souvent.
 struct Task {
     card: usize,
+    /// L'IA lue par ce relevé, pour la carte du même nom.
+    source: Option<usize>,
     run: Box<dyn FnMut(&Settings) -> Option<News>>,
     every: u64,
     due: Instant,
@@ -60,11 +65,12 @@ pub fn start(settings: Settings, publish: impl Fn(News) + Send + 'static) -> Sen
 fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
     unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
     let now = Instant::now();
-    let task = |card, run, every: u64, wait| Task { card, run, every: every * 60, due: now + Duration::from_secs(wait), failures: 0 };
-    // Les deux derniers lancent un autre programme : ils laissent d'abord Windows finir de démarrer.
-    let mut tasks = [task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(CLAUDE, claude(), 15, 10), task(GENERAL, Box::new(|_| read_update()), 2 * 60, 60)];
-    // Une carte cachée ou sans ville ne coûte rien : son relevé attend.
-    let off = |s: &Settings, card: usize| s.hidden.get(card) == Some(&true) || card == WEATHER && s.city.is_none();
+    let task = |card, run, every: u64, wait| Task { card, source: None, run, every: every * 60, due: now + Duration::from_secs(wait), failures: 0 };
+    // GitHub et les IA lancent un autre programme : ils laissent d'abord Windows finir de démarrer.
+    let mut tasks = vec![task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(GENERAL, Box::new(|_| read_update()), 2 * 60, 60)];
+    tasks.extend((0..usage::COUNT).map(|i| Task { source: Some(i), ..task(AI, read_ai(i), usage::every(i), 10) }));
+    // Une carte cachée, une IA éteinte ou une météo sans ville ne coûtent rien : leur relevé attend.
+    let off = |s: &Settings, t: &Task| s.hidden.get(t.card) == Some(&true) || t.card == WEATHER && s.city.is_none() || t.source.is_some_and(|i| s.asleep.0[i]);
     let listen = || UserNotificationListener::Current().ok().filter(|l| l.RequestAccessAsync().and_then(|op| op.join()).is_ok_and(|a| a == Access::Allowed));
     let mut listener = None;
     let names = RefCell::new(Names::default());
@@ -88,22 +94,29 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
 
     loop {
         for task in &mut tasks {
-            if task.due > Instant::now() || off(&settings, task.card) {
+            if task.due > Instant::now() || off(&settings, task) {
                 continue;
             }
             let news = (task.run)(&settings);
-            task.failures = if news.is_some() { 0 } else { task.failures + 1 };
-            let wait = if task.failures > 0 { (15 << task.failures.min(7)).min(task.every) } else { task.every };
+            let (failed, wait) = match &news {
+                None | Some(News::Usage(_, Err(Failure::Silent))) => (true, (30 << task.failures.min(6)).min(task.every)),
+                // Pas connecté : rien ne changera tout seul, et le guide relance le relevé.
+                Some(News::Usage(_, Err(Failure::Refused))) => (true, 2 * 3600),
+                Some(News::Usage(_, Err(Failure::Missing))) => (true, task.every),
+                _ => (false, task.every),
+            };
+            task.failures = if failed { task.failures + 1 } else { 0 };
             task.due = Instant::now() + Duration::from_secs(wait);
             publish(news.unwrap_or(News::Failed(task.card)));
         }
-        let next = tasks.iter().filter(|t| !off(&settings, t.card)).map(|t| t.due).min().unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
+        let next = tasks.iter().filter(|t| !off(&settings, t)).map(|t| t.due).min().unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
         match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(Ask::Everything) => {
                 tasks.iter_mut().for_each(|t| (t.due, t.failures) = (Instant::now(), 0));
                 notifications(&mut listener, &settings);
             }
             Ok(Ask::Refresh(card)) => tasks.iter_mut().filter(|t| t.card == card).for_each(|t| (t.due, t.failures) = (Instant::now(), 0)),
+            Ok(Ask::Ai(which)) => tasks.iter_mut().filter(|t| t.card == AI && which.map_or(t.failures > 0, |i| t.source == Some(i))).for_each(|t| (t.due, t.failures) = (Instant::now(), 0)),
             Ok(Ask::Settings(new)) => {
                 let changed = [(WEATHER, new.city != settings.city), (GITHUB, new.github != settings.github)];
                 tasks.iter_mut().filter(|t| changed.contains(&(t.card, true))).for_each(|t| (t.due, t.failures) = (Instant::now(), 0));
@@ -141,18 +154,48 @@ pub fn output(mut command: Command) -> Option<Vec<u8>> {
     (guard.join().ok()?.ok()?.success() && read.is_ok()).then_some(out)
 }
 
-/// Interroge Claude Code seulement s'il a servi depuis la dernière fois, et sinon toutes les deux heures :
-/// l'usage peut aussi venir du site ou d'un autre appareil.
-fn claude() -> Box<dyn FnMut(&Settings) -> Option<News>> {
-    let (mut seen, mut skipped, mut last) = (None, 0, usage::Usage::default());
-    Box::new(move |_| {
-        if seen.is_some() && seen == usage::activity() && skipped < 7 {
-            skipped += 1;
-        } else {
-            last = usage::read()?;
-            (seen, skipped) = (usage::activity(), 0);
+/// Pose des questions à un programme qui répond ligne par ligne, et renvoie la première ligne attendue.
+/// Il s'arrête de lui-même quand son entrée se ferme : après la réponse, ou au bout de trente secondes.
+pub fn talk(mut command: Command, ask: &str, wanted: impl Fn(&str) -> bool) -> Option<String> {
+    let mut child = command.stdin(Stdio::piped()).stderr(Stdio::null()).stdout(Stdio::piped()).creation_flags(QUIET).spawn().ok()?;
+    let (mut input, output) = (child.stdin.take()?, child.stdout.take()?);
+    let sent = input.write_all(ask.as_bytes()).and_then(|()| input.flush());
+    let (finished, waiting) = channel::<()>();
+    let guard = std::thread::spawn(move || {
+        _ = waiting.recv_timeout(Duration::from_secs(30));
+        drop(input);
+        for _ in 0..30 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        Some(News::Usage(last))
+        _ = child.kill();
+        _ = child.wait();
+    });
+    let answer = sent.ok().and_then(|()| BufReader::new(output).split(b'\n').map_while(std::io::Result::ok).map(|line| String::from_utf8_lossy(line.trim_ascii_end()).into_owned()).find(|line| wanted(line)));
+    drop(finished);
+    _ = guard.join();
+    answer
+}
+
+/// Une IA dont le programme n'a pas servi depuis le dernier relevé n'est relue que toutes les deux heures :
+/// l'usage peut aussi venir du site ou d'un autre appareil.
+fn read_ai(source: usize) -> Box<dyn FnMut(&Settings) -> Option<News>> {
+    let (mut seen, mut skipped, mut last) = (None, 0, None);
+    Box::new(move |_| {
+        let answer = match &last {
+            Some(usage) if seen.is_some() && seen == usage::activity(source) && skipped < 7 => {
+                skipped += 1;
+                Ok(usage::Usage::clone(usage))
+            }
+            _ => {
+                let answer = usage::read(source);
+                (seen, skipped, last) = (usage::activity(source), 0, answer.clone().ok());
+                answer
+            }
+        };
+        Some(News::Usage(source, answer))
     })
 }
 
@@ -245,7 +288,7 @@ fn read_weather(settings: &Settings) -> Option<News> {
 
 /// Emplacement d'un outil en ligne de commande, dans le PATH ou là où il s'installe d'habitude.
 pub fn tool(name: &str) -> Option<PathBuf> {
-    let known = [("ProgramFiles", "GitHub CLI"), ("USERPROFILE", ".local\\bin"), ("APPDATA", "npm")].into_iter().filter_map(|(var, folder)| Some(PathBuf::from(std::env::var_os(var)?).join(folder)));
+    let known = [("ProgramFiles", "GitHub CLI"), ("USERPROFILE", ".local\\bin"), ("APPDATA", "npm"), ("LOCALAPPDATA", "Programs\\OpenAI\\Codex\\bin"), ("LOCALAPPDATA", "agy\\bin")].into_iter().filter_map(|(var, folder)| Some(PathBuf::from(std::env::var_os(var)?).join(folder)));
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path).chain(known).flat_map(|folder| ["exe", "cmd"].map(|kind| folder.join(name).with_extension(kind))).find(|file| file.is_file())
 }
@@ -394,7 +437,7 @@ fn merge(mut events: Vec<agenda::Event>) -> Vec<agenda::Event> {
 }
 
 /// Convertit une heure au mur d'un fuseau IANA vers celui du PC, avec les règles d'heure d'été de Windows.
-fn to_local(zone: &str, wall: i64) -> i64 {
+pub fn to_local(zone: &str, wall: i64) -> i64 {
     if zone != "UTC" && !zone.contains('/') {
         return windows_zone(zone, wall).unwrap_or(wall);
     }
@@ -534,10 +577,22 @@ mod tests {
         println!("{status:?} {size} octets, agenda {valid} {:?}", parser.finish().iter().map(|e| (agenda::date(e.start / 1440), e.title.clone())).collect::<Vec<_>>());
     }
 
+    /// La réponse arrive avant la fin du programme, qui s'arrête ensuite tout seul.
+    #[test]
+    fn conversation() {
+        let mut shell = Command::new("cmd");
+        shell.arg("/q");
+        let start = Instant::now();
+        assert_eq!(talk(shell, "echo un\r\necho deux\r\n", |line| line.ends_with("deux")).map(|l| l.ends_with("deux")), Some(true));
+        assert!(start.elapsed().as_secs() < 3);
+        let mut mute = Command::new("cmd");
+        mute.args(["/c", "exit"]);
+        assert_eq!(talk(mute, "", |_| true), None);
+    }
+
     #[test]
     #[ignore]
     fn programme_externe() {
-        println!("{:?}", usage::read().expect("usage"));
         let start = Instant::now();
         let mut slow = Command::new("ping");
         slow.args(["-n", "45", "127.0.0.1"]);

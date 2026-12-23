@@ -1,6 +1,6 @@
 # Luciole
 
-De petits widgets posés sur le bureau de Windows : musique, heure, météo, agenda, notifications, GitHub et Claude.
+De petits widgets posés sur le bureau de Windows : musique, heure, météo, agenda, notifications, GitHub et usage de tes IA.
 
 ![Les cartes de Luciole sur le bureau, et sa fenêtre de bienvenue](assets/apercu.webp)
 
@@ -24,7 +24,7 @@ Il faut Windows 11 ou Windows 10 en 64 bits. Luciole est testé sur Windows 11.
 | Agenda | Tes prochains rendez-vous | Ton agenda Google ou Outlook, relié depuis les paramètres |
 | Notifications | Les notifications des applications et des sites que tu choisis, seulement quand il y en a | L'accord de Windows |
 | GitHub | Tes contributions des onze dernières semaines, ou des vingt-six en grande largeur | L'outil [`gh`](https://cli.github.com), connecté à ton compte |
-| Claude | Ton usage de la session et de la semaine, et leur remise à zéro en grande largeur | [Claude Code](https://claude.com/claude-code), connecté à ton compte |
+| IA | Ce qu'il reste de tes abonnements, et ce que coûtent tes API | Au moins une IA reliée, voir plus bas |
 
 Un module désactivé ne coûte rien : ses informations ne sont plus relevées.
 
@@ -43,18 +43,33 @@ L'icône de Luciole est près de l'horloge, parfois rangée derrière la flèche
 
 Ce lien donne accès à ton agenda : ne le partage pas. Avec un compte professionnel ou scolaire, l'administrateur peut l'avoir bloqué.
 
-**Désinstaller.** Paramètres de Windows, « Applications installées », « Luciole ». Tout est retiré, réglages et liens d'agenda compris.
+**Relier une IA.** Dans les paramètres de Luciole, page « IA », clique sur celles que tu utilises : un guide montre les étapes. La carte montre la limite la plus entamée de chacune. Arrête la souris dessus pour voir le détail, et clique sur une IA pour ouvrir sa page d'usage.
+
+| IA | Ce qui s'affiche | Ce qu'il lui faut |
+|---|---|---|
+| Claude | Session et semaine | [Claude Code](https://claude.com/claude-code), connecté à ton compte |
+| ChatGPT | Les limites de Codex | [Codex](https://developers.openai.com/codex/cli), connecté à ton compte |
+| Copilot | Quota du mois | L'outil [`gh`](https://cli.github.com), connecté à ton compte |
+| Gemini | Les limites d'Antigravity | [Antigravity CLI](https://antigravity.google/docs/cli/install), connecté à ton compte |
+| API OpenAI | Dépense du mois | Une [clé admin](https://platform.openai.com/settings/organization/admin-keys) de l'organisation |
+| API Anthropic | Dépense du mois | Une [clé admin](https://platform.claude.com/keys/admin-keys) de l'organisation |
+| OpenRouter | Part du plafond de la clé, ou solde du compte | Une [clé](https://openrouter.ai/keys) |
+| DeepSeek | Solde du compte | Une [clé](https://platform.deepseek.com/api_keys) |
+
+Pour OpenAI et Anthropic, une clé ordinaire ne donne pas les dépenses. Une clé admin permet aussi de gérer l'organisation : Luciole ne s'en sert que pour lire la dépense. Le quota de Copilot vient d'une adresse que GitHub ne documente pas, et qui peut donc changer.
+
+**Désinstaller.** Paramètres de Windows, « Applications installées », « Luciole ». Tout est retiré, réglages, liens d'agenda et clés compris.
 
 ## Tes informations
 
-Il n'y a ni compte, ni publicité, ni mesure d'audience. Tes réglages et tes liens d'agenda restent sur ton PC, dans `%LOCALAPPDATA%\Luciole`. Luciole contacte seulement :
+Il n'y a ni compte, ni publicité, ni mesure d'audience. Tes réglages, tes liens d'agenda et tes clés restent sur ton PC, dans `%LOCALAPPDATA%\Luciole`. Les clés y sont chiffrées par Windows : seule ta session peut les relire. Luciole contacte seulement :
 
 - [Open-Meteo](https://open-meteo.com) pour la météo et la recherche de ville ;
 - Google ou Outlook, avec le lien d'agenda que tu as donné ;
 - GitHub, pour tes contributions et pour les mises à jour ;
-- Claude, à travers Claude Code, pour ton usage.
+- les IA que tu as reliées, pour ton usage : à travers leur outil officiel pour un abonnement, ou directement avec ta clé pour une API.
 
-Le presse-papiers n'est lu que pour y trouver un lien d'agenda : quand tu cliques sur « Relier » et jusqu'à ce que le lien arrive. Le contenu des notifications n'est jamais enregistré ; Luciole retient seulement le nom des applications et des sites.
+Le presse-papiers n'est lu que pour y trouver un lien d'agenda ou une clé : pendant que son guide est ouvert, et jusqu'à ce que le lien ou la clé arrive. Le contenu des notifications n'est jamais enregistré ; Luciole retient seulement le nom des applications et des sites.
 
 ## Pour les développeurs
 

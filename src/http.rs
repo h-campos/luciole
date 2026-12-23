@@ -30,14 +30,23 @@ fn final_code(request: &Handle) -> Option<u32> {
 }
 
 /// Télécharge `https://{host}{path}` et passe le corps à `sink` au fil de l'eau. Renvoie le code HTTP.
-pub fn get(host: &str, path: &str, mut sink: impl FnMut(&[u8])) -> Result<u32> {
+pub fn get(host: &str, path: &str, sink: impl FnMut(&[u8])) -> Result<u32> {
+    get_with(host, path, "", sink)
+}
+
+/// La même avec des en-têtes, chacun fini par « \r\n ». Ils portent une clé : une redirection, qui l'emmènerait ailleurs, n'est pas suivie.
+pub fn get_with(host: &str, path: &str, headers: &str, mut sink: impl FnMut(&[u8])) -> Result<u32> {
     unsafe {
         let session = Handle::new(WinHttpOpen(&HSTRING::from(concat!("Luciole/", env!("CARGO_PKG_VERSION"))), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 20_000)?;
         _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_DECOMPRESSION, Some(&DECOMPRESS_GZIP.to_ne_bytes()));
         let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0))?;
         let request = Handle::new(WinHttpOpenRequest(server.0, w!("GET"), &HSTRING::from(path), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
+        let headers: Vec<u16> = headers.encode_utf16().collect();
+        if !headers.is_empty() {
+            WinHttpSetOption(Some(request.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()))?;
+        }
+        WinHttpSendRequest(request.0, Some(&headers).filter(|h| !h.is_empty()).map(|h| &h[..]), None, 0, 0, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
         let (mut status, mut size) = (0u32, 4u32);
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut _ as _), &mut size, std::ptr::null_mut())?;

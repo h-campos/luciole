@@ -308,6 +308,7 @@ impl Canvas {
             let (rows, cols): ([u8; 7], i32) = match ch.to_digit(10) {
                 Some(d) => (FONT[d as usize], 5),
                 None if ch == '-' => ([0, 0, 0, 7, 0, 0, 0], 3),
+                None if ch == ',' => ([0, 0, 0, 0, 0, 1, 2], 2),
                 None if ch == '°' => ([3, 3, 0, 0, 0, 0, 0], 2),
                 None => ([0, 0, 1, 0, 1, 0, 0], 1), // deux-points
             };

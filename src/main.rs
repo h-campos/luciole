@@ -44,7 +44,7 @@ use feeds::Ask;
 use media::Event;
 use panel::{Action, Facts, GENERAL, LAYOUT, Move, Panel, Search, Version, Zone};
 use settings::{City, Settings};
-use usage::Usage;
+use usage::{Failure, States};
 
 const MARGIN: i32 = 14;
 const MUSIC: usize = 0;
@@ -53,7 +53,7 @@ const WEATHER: usize = 2;
 const AGENDA: usize = 3;
 const NOTIFICATIONS: usize = 4;
 const GITHUB: usize = 5;
-const CLAUDE: usize = 6;
+const AI: usize = 6;
 const COUNT: usize = 7;
 /// D'une case à la suivante : une carte fait 148 de haut, et 148 ou 310 de large.
 const STEP: i32 = 148 + MARGIN;
@@ -71,10 +71,13 @@ const WM_NEWS: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
 /// Relancer Luciole alors qu'elle tourne ouvre ses paramètres.
 const WM_OPEN: u32 = WM_APP + 3;
+const WM_MOUSEHOVER: u32 = 0x02a1;
 const WM_MOUSELEAVE: u32 = 0x02a3;
 const CLASS: PCWSTR = w!("Luciole-carte");
 const HUB: PCWSTR = w!("Luciole-hub");
 const PANEL: PCWSTR = w!("Luciole-parametres");
+/// Le détail qui apparaît au passage de la souris.
+const TIP: PCWSTR = w!("Luciole-details");
 
 /// Ce que les fils de fond envoient à l'affichage.
 enum News {
@@ -85,7 +88,8 @@ enum News {
     Notifications(Vec<Group>),
     /// Applications à proposer dans les paramètres.
     Apps(Vec<apps::App>),
-    Usage(Usage),
+    /// Réponse d'une IA, par son rang dans `usage::SOURCES`.
+    Usage(usize, usage::Answer),
     /// Le relevé de cette carte n'a pas abouti.
     Failed(usize),
     /// Villes trouvées pour ce texte.
@@ -106,8 +110,6 @@ struct Open {
     apps: Option<Vec<apps::App>>,
 }
 
-type Percents = (Option<u32>, Option<u32>);
-
 struct App {
     hub: HWND,
     cards: [HWND; COUNT],
@@ -123,9 +125,13 @@ struct App {
     github: Option<GitHub>,
     agenda: Agenda,
     groups: Vec<Group>,
-    usage: Usage,
-    /// Pourcentages actuellement à l'écran.
-    percents: Percents,
+    ais: States,
+    /// Limites déjà revenues à zéro sur la carte affichée.
+    expired: usize,
+    /// Le détail de la carte IA, tant que la souris reste dessus.
+    tip: Option<HWND>,
+    /// Windows préviendra quand la souris s'arrête sur la carte IA ou la quitte.
+    tracked: bool,
     /// Journal de la base des notifications de Windows, et son dernier état connu.
     journal: PathBuf,
     journal_state: Option<(u64, SystemTime)>,
@@ -169,7 +175,7 @@ fn main() -> Result<()> {
 
         let instance = GetModuleHandleW(None)?;
         let icon = LoadIconW(Some(instance.into()), PCWSTR(1 as _)).unwrap_or_default();
-        for (name, proc) in [(HUB, hub_proc as unsafe extern "system" fn(_, _, _, _) -> _), (CLASS, card_proc), (PANEL, panel_proc)] {
+        for (name, proc) in [(HUB, hub_proc as unsafe extern "system" fn(_, _, _, _) -> _), (CLASS, card_proc), (PANEL, panel_proc), (TIP, tip_proc)] {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, hIcon: icon, ..Default::default() });
         }
         // Fenêtre invisible qui reçoit minuteurs et annonces système ; elle survit à un redémarrage de l'Explorateur.
@@ -178,7 +184,7 @@ fn main() -> Result<()> {
         // Premier lancement : pas de carte qui dépend d'un outil absent de ce PC.
         let settings = Settings::load().unwrap_or_else(|| {
             let mut s = Settings::default();
-            (s.hidden[GITHUB], s.hidden[CLAUDE]) = (feeds::tool("gh").is_none(), feeds::tool("claude").is_none());
+            s.hidden[GITHUB] = feeds::tool("gh").is_none();
             s
         });
         let welcomed = settings.welcomed;
@@ -195,8 +201,10 @@ fn main() -> Result<()> {
             github: None,
             agenda: if feeds::saved_links().is_empty() { Agenda::Missing } else { Agenda::Waiting },
             groups: Vec::new(),
-            usage: usage::load(),
-            percents: (None, None),
+            ais: usage::load(),
+            expired: 0,
+            tip: None,
+            tracked: false,
             journal: feeds::journal(),
             journal_state: None,
             tray: show_tray(hub),
@@ -296,7 +304,7 @@ unsafe fn be_quiet() {
     }
 }
 
-/// Le seul endroit où l'application écrit : paramètres, liens d'agenda et dernier relevé de Claude.
+/// Le seul endroit où l'application écrit : paramètres, liens d'agenda, clés chiffrées et derniers relevés des IA.
 fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Luciole")
 }
@@ -418,7 +426,7 @@ impl App {
         }
         self.tick_minute();
         self.tick_second();
-        self.percents = cards::usage_now(&self.usage, local_minutes());
+        self.expired = usage::expired(&self.ais, local_minutes());
         (0..COUNT).for_each(|card| self.show(card));
         self.arrange();
         self.draw_panel();
@@ -430,8 +438,14 @@ impl App {
                 MUSIC => self.music.is_some(),
                 NOTIFICATIONS => !self.groups.is_empty(),
                 AGENDA => !matches!(self.agenda, Agenda::Missing),
+                AI => !self.shown_ais().is_empty(),
                 _ => true,
             }
+    }
+
+    /// Les IA de la carte.
+    fn shown_ais(&self) -> Vec<(usize, &usage::State)> {
+        usage::shown(&self.ais, &self.settings.asleep)
     }
 
     fn wide(&self, card: usize) -> bool {
@@ -457,7 +471,7 @@ impl App {
             AGENDA => cards::agenda(&self.agenda, local_minutes(), wide),
             NOTIFICATIONS => cards::notifications(&self.groups, wide),
             GITHUB => cards::github(self.github.as_ref(), wide),
-            _ => cards::claude(&self.usage, local_minutes(), wide),
+            _ => cards::ai(&self.shown_ais(), local_minutes(), wide),
         }
     }
 
@@ -469,7 +483,7 @@ impl App {
             AGENDA => matches!(self.agenda, Agenda::Ready(..)),
             NOTIFICATIONS => !self.groups.is_empty(),
             GITHUB => self.github.is_some(),
-            CLAUDE => self.percents != (None, None),
+            AI => self.shown_ais().iter().any(|(_, s)| s.usage.is_some()),
             _ => true,
         };
         if real { self.image(card, wide) } else { cards::example(card, local_minutes(), wide) }
@@ -487,6 +501,9 @@ impl App {
     fn show(&self, card: usize) {
         if self.visible(card) {
             present(self.cards[card], &self.image(card, self.wide(card)));
+        }
+        if card == AI {
+            self.draw_tip();
         }
     }
 
@@ -534,7 +551,7 @@ impl App {
         }
     }
 
-    /// Changement de minute : l'heure, le compte à rebours de l'agenda et, plus rarement, la remise à zéro de Claude.
+    /// Changement de minute : l'heure, le compte à rebours de l'agenda et, plus rarement, la remise à zéro d'une IA.
     fn minute(&mut self) {
         self.tick_minute();
         self.update(CLOCK);
@@ -547,14 +564,41 @@ impl App {
         if matches!(self.agenda, Agenda::Ready(..)) {
             self.update(AGENDA);
         }
-        self.show_claude();
+        let expired = usage::expired(&self.ais, local_minutes());
+        if expired != self.expired {
+            self.expired = expired;
+            self.update(AI);
+        }
     }
 
-    fn show_claude(&mut self) {
-        let percents = cards::usage_now(&self.usage, local_minutes());
-        if percents != self.percents {
-            self.percents = percents;
-            self.update(CLAUDE);
+    /// La souris s'est arrêtée sur la carte IA : si la carte ne dit pas tout, le détail s'ouvre à côté.
+    fn show_tip(&mut self) {
+        if self.tip.is_some() || !cards::ai_brief(self.shown_ais().len(), self.wide(AI)) {
+            return;
+        }
+        // Au-dessus des autres fenêtres, et transparent pour la souris.
+        let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
+        self.tip = unsafe { GetModuleHandleW(None).and_then(|exe| CreateWindowExW(style, TIP, TIP, WS_POPUP, 0, 0, 0, 0, None, None, Some(exe.into()), None)).ok() };
+        self.draw_tip();
+    }
+
+    fn draw_tip(&self) {
+        let Some(tip) = self.tip else { return };
+        let image = cards::ai_details(&self.shown_ais(), local_minutes());
+        present(tip, &image);
+        let (area, gap, mut card) = (work_area(), (MARGIN as f32 * draw::scale()) as i32, RECT::default());
+        unsafe { _ = GetWindowRect(self.cards[AI], &mut card) };
+        // Du côté où il y a la place, à hauteur de la carte.
+        let right = card.left + card.right < area.left + area.right;
+        let x = if right { card.right + gap } else { card.left - gap - image.pw };
+        let y = card.top.min(area.bottom - gap - image.ph).max(area.top);
+        let shown = if self.visible(AI) { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+        unsafe { _ = SetWindowPos(tip, Some(HWND_TOPMOST), x.min(area.right - image.pw).max(area.left), y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | shown) };
+    }
+
+    fn hide_tip(&mut self) {
+        if let Some(tip) = self.tip.take() {
+            unsafe { _ = DestroyWindow(tip) };
         }
     }
 
@@ -572,7 +616,6 @@ impl App {
             News::Weather(_) => Some(WEATHER),
             News::GitHub(_) => Some(GITHUB),
             News::Agenda(_) => Some(AGENDA),
-            News::Usage(_) => Some(CLAUDE),
             News::Notifications(_) => Some(NOTIFICATIONS),
             _ => None,
         };
@@ -632,14 +675,7 @@ impl App {
                     self.draw_panel();
                 }
             }
-            News::Usage(usage) => {
-                // Les heures de remise à zéro se voient aussi, sur une carte large.
-                if usage != self.usage {
-                    self.usage = usage;
-                    self.percents = cards::usage_now(&self.usage, local_minutes());
-                    self.update(CLAUDE);
-                }
-            }
+            News::Usage(source, answer) => self.set_ai(source, answer),
             News::Apps(list) => {
                 if let Some(p) = &mut self.panel {
                     p.apps = Some(list);
@@ -656,6 +692,48 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// La carte IA n'est sur le bureau que si une IA est reliée.
+    fn set_ai(&mut self, source: usize, answer: usage::Answer) {
+        let mut state = self.ais[source].clone();
+        state.receive(answer);
+        // L'IA dont le guide est ouvert vient de répondre : il a fait son travail.
+        let arrived = state.usage.is_some() && self.panel.as_ref().is_some_and(|p| p.state.wait == Some(panel::guide_of(source)));
+        if state == self.ais[source] && !arrived {
+            return;
+        }
+        let was = self.visible(AI);
+        let read = state.usage != self.ais[source].usage;
+        self.ais[source] = state;
+        if read {
+            usage::save(&self.ais);
+        }
+        self.expired = usage::expired(&self.ais, local_minutes());
+        if let Some(p) = self.panel.as_mut().filter(|_| arrived) {
+            p.state.wait = None;
+            p.state.note = Some((false, format!("{} est relié.", usage::SOURCES[source].name)));
+        }
+        self.update(AI);
+        self.draw_panel();
+        if was != self.visible(AI) {
+            self.arrange();
+        }
+    }
+
+    /// Enregistre la clé copiée et lit cette API tout de suite.
+    fn use_key(&mut self, source: usize, key: &str) {
+        let saved = usage::save_key(source, Some(key));
+        if let Some(p) = &mut self.panel {
+            p.state.wait = None;
+            p.state.note = Some(if saved { (false, format!("Clé d’{} enregistrée.", usage::SOURCES[source].name)) } else { (true, "Impossible d’enregistrer la clé sur ce PC.".into()) });
+        }
+        if saved {
+            self.ais[source] = Default::default();
+            self.change(|s| s.asleep.0[source] = false);
+            _ = self.feeds.send(Ask::Ai(Some(source)));
+            self.show_all();
         }
     }
 
@@ -719,7 +797,7 @@ impl App {
             MUSIC => cards::music_hit(x, y, self.wide(MUSIC)).is_some(),
             NOTIFICATIONS => cards::notification_hit(y).is_some_and(|i| i < self.groups.len()),
             WEATHER => self.settings.city.is_none(),
-            AGENDA | GITHUB | CLAUDE => true,
+            AGENDA | GITHUB | AI => true,
             _ => false,
         }
     }
@@ -744,7 +822,16 @@ impl App {
                 }
             }
             GITHUB => open("https://github.com/"),
-            CLAUDE => open("https://claude.ai/settings/usage"),
+            AI => {
+                self.hide_tip();
+                // Le détail ne revient pas tant que la souris n'est pas sortie de la carte.
+                let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_CANCEL | TME_HOVER, hwndTrack: self.cards[AI], dwHoverTime: 0 };
+                unsafe { _ = TrackMouseEvent(&mut track) };
+                match cards::ai_hit(&self.shown_ais(), local_minutes(), x, y, self.wide(AI)) {
+                    Some(source) if self.ais[source].failure != Some(Failure::Refused) => open(usage::SOURCES[source].page),
+                    _ => self.open_panel(AI),
+                }
+            }
             _ => {}
         }
     }
@@ -771,7 +858,7 @@ impl App {
                 let area = work_area();
                 let instance = GetModuleHandleW(None).ok().map(Into::into);
                 let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, w!("Paramètres de Luciole"), WS_POPUP | WS_SYSMENU, (area.left + area.right) / 2, (area.top + area.bottom) / 2, 0, 0, None, None, instance, None) else { return };
-                let state = Panel { startup: setup::startup(), gh: feeds::tool("gh").is_some(), claude: feeds::tool("claude").is_some(), ..Default::default() };
+                let state = Panel { startup: setup::startup(), gh: feeds::tool("gh").is_some(), ..Default::default() };
                 self.panel = Some(Open { window, state, zones: Vec::new(), wall: Vec::new(), apps: None });
                 _ = AddClipboardFormatListener(window);
                 _ = self.feeds.send(Ask::Apps);
@@ -827,6 +914,7 @@ impl App {
             screen: screen(),
             agenda: &self.agenda,
             linked: panel::SERVICES.map(|service| links.iter().any(|(s, _)| *s == service)),
+            ais: &self.ais,
             login: self.github.as_ref().map(|g| g.login.as_str()),
             failed: self.failed,
             version: &self.version,
@@ -892,7 +980,10 @@ impl App {
         let confirmed = p.confirm.take();
         match action {
             Action::Close => return self.close_panel(),
-            Action::Page(page) => p.enter(page, &self.settings),
+            Action::Page(page) => {
+                p.enter(page, &self.settings);
+                self.returned();
+            }
             Action::Field => {}
             Action::Show(card) => self.change(|s| s.hidden[card] ^= true),
             Action::App(i) => match shown.apps.as_ref().and_then(|a| a.get(i)) {
@@ -926,6 +1017,24 @@ impl App {
                 }
             }
             Action::Link(service) if p.wait.take() == Some(service) => {} // l'attente est annulée
+            Action::Ai(source) if matches!(self.ais[source].failure, Some(Failure::Missing | Failure::Refused)) => {
+                (p.wait, p.note, p.forget) = (Some(panel::guide_of(source)), None, None);
+                self.change(|s| s.asleep.0[source] = false);
+            }
+            // Éteinte, une API garde sa clé : on propose alors de l'oublier.
+            Action::Ai(source) => {
+                let off = !self.settings.asleep.0[source];
+                (p.note, p.forget) = (None, Some(source).filter(|_| off && usage::SOURCES[source].access == usage::Access::Key));
+                self.change(|s| s.asleep.0[source] = off);
+            }
+            Action::Forget(source) => {
+                (p.focus, p.forget, p.wait) = (None, None, None);
+                if usage::save_key(source, None) {
+                    p.note = Some((false, format!("La clé d’{} est effacée de ce PC.", usage::SOURCES[source].name)));
+                    self.set_ai(source, Err(Failure::Missing));
+                    _ = self.feeds.send(Ask::Ai(Some(source)));
+                }
+            }
             Action::Link(service) => match copied_link(window).filter(|link| link.0 == panel::SERVICES[service]) {
                 Some(link) => self.linked(link),
                 None => (p.wait, p.note) = (Some(service), None),
@@ -973,7 +1082,7 @@ impl App {
                 setup::set_startup(!p.startup);
                 p.startup = setup::startup();
             }
-            Action::Tool(card) => open(if card == GITHUB { "https://cli.github.com/" } else { "https://claude.com/product/claude-code" }),
+            Action::Gh => open("https://cli.github.com/"),
             Action::Check => {
                 self.version = Version::Checking;
                 _ = self.feeds.send(Ask::Refresh(GENERAL));
@@ -1068,14 +1177,35 @@ impl App {
         self.use_link(link);
     }
 
-    /// Le presse-papiers a changé : regardé seulement pendant l'attente d'un lien d'agenda.
+    /// Le presse-papiers a changé : regardé seulement pendant l'attente d'un lien d'agenda ou d'une clé.
     fn copied(&mut self) {
-        let Some(window) = self.panel.as_ref().filter(|p| p.state.wait.is_some()).map(|p| p.window) else { return };
+        let Some((window, wait)) = self.panel.as_ref().and_then(|p| Some((p.window, p.state.wait?))) else { return };
+        let source = panel::source_of(wait);
+        // L'attente d'un outil ne concerne pas le presse-papiers.
+        if source.is_some_and(|i| usage::SOURCES[i].access != usage::Access::Key) {
+            return;
+        }
         let Some(text) = clipboard(window) else { return };
-        match (feeds::calendar_link(&text), &mut self.panel) {
-            (Some(link), _) => self.linked(link),
-            (None, Some(p)) if feeds::wrong_link(&text) => p.state.note = Some((true, "Ce n’est pas le bon lien. Reprends celui de l’étape 4.".into())),
-            _ => return,
+        let wrong = match source {
+            Some(source) => match usage::copied_key(source, &text) {
+                Some(Ok(key)) => {
+                    self.use_key(source, &key);
+                    None
+                }
+                Some(Err(())) => Some("Ce n’est pas la bonne clé. Relis les étapes."),
+                None => return,
+            },
+            None => match feeds::calendar_link(&text) {
+                Some(link) => {
+                    self.linked(link);
+                    None
+                }
+                None if feeds::wrong_link(&text) => Some("Ce n’est pas le bon lien. Reprends celui de l’étape 4."),
+                None => return,
+            },
+        };
+        if let (Some(wrong), Some(p)) = (wrong, &mut self.panel) {
+            p.state.note = Some((true, wrong.into()));
         }
         self.draw_panel();
         // La fenêtre repasse devant le navigateur, sans lui prendre le clavier.
@@ -1107,6 +1237,9 @@ impl App {
         let Some(open) = &mut self.panel else { return };
         let (window, p) = (open.window, &mut open.state);
         if p.focus != Some(Action::Field) {
+            if code == 22 && p.page == AI {
+                return self.copied();
+            }
             if code == 22 && p.page == AGENDA {
                 match clipboard(window).as_deref().and_then(feeds::calendar_link) {
                     Some(link) => self.linked(link),
@@ -1149,6 +1282,13 @@ impl App {
                 let found = feeds::cities(&text);
                 publish(hub, News::Cities(text, found));
             });
+        }
+    }
+
+    /// La page des IA s'ouvre, ou retrouve le clavier : un outil a pu être installé ou connecté entre-temps.
+    fn returned(&self) {
+        if self.panel.as_ref().is_some_and(|p| p.state.page == AI) {
+            _ = self.feeds.send(Ask::Ai(None));
         }
     }
 
@@ -1196,6 +1336,8 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         // L'Explorateur a redémarré et a emporté l'icône et les cartes avec lui.
         _ if msg == TASKBAR.with(|t| *t) => with_app(|a| {
             a.tray = show_tray(hwnd);
+            a.hide_tip();
+            a.tracked = false;
             for card in a.cards {
                 unsafe { _ = DestroyWindow(card) };
             }
@@ -1283,7 +1425,12 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             a.letter(wp.0 as u32);
             a.blink(false, false);
         }),
-        WM_SETFOCUS | WM_KILLFOCUS => with_app(|a| a.blink(false, msg == WM_KILLFOCUS)),
+        WM_SETFOCUS | WM_KILLFOCUS => with_app(|a| {
+            a.blink(false, msg == WM_KILLFOCUS);
+            if msg == WM_SETFOCUS {
+                a.returned();
+            }
+        }),
         WM_TIMER if wp.0 == TICK_CARET => with_app(|a| a.blink(true, false)),
         WM_CLIPBOARDUPDATE => with_app(App::copied),
         WM_TIMER if wp.0 == TICK_SEARCH => with_app(App::search),
@@ -1291,6 +1438,11 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
+}
+
+/// Le détail d'une carte ne reçoit ni souris ni clavier.
+unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
 unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1311,6 +1463,15 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             } else if a.cards.iter().position(|c| *c == hwnd).is_some_and(|card| a.clickable(card, x, y)) {
                 unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
             }
+            if hwnd == a.cards[AI] && !a.tracked {
+                let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_HOVER | TME_LEAVE, hwndTrack: hwnd, dwHoverTime: u32::MAX };
+                a.tracked = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+            }
+        }),
+        WM_MOUSEHOVER => with_app(App::show_tip),
+        WM_MOUSELEAVE => with_app(|a| {
+            a.tracked = false;
+            a.hide_tip();
         }),
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             let mut was = false;

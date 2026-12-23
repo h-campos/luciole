@@ -2,7 +2,7 @@
 
 use std::array::from_fn;
 
-use crate::settings::NAMES;
+use crate::settings::{NAMES, card};
 use crate::{COUNT, MARGIN, STEP};
 
 /// Case d'une carte ; `col` et `row` s'éloignent du coin choisi.
@@ -246,7 +246,7 @@ impl Layout {
         for part in text.split('|') {
             let words: Vec<&str> = part.split_whitespace().collect();
             if let [name, col, row, span] = words[..]
-                && let Some(card) = NAMES.iter().position(|n| *n == name)
+                && let Some(card) = card(name)
                 && let (Ok(col @ 0..100), Ok(row @ 0..100), Ok(span @ 1..=2)) = (col.parse(), row.parse(), span.parse::<i32>())
             {
                 self.places[card] = Place { col, row, wide: span == 2 };
@@ -258,7 +258,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AGENDA, CLAUDE, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
+    use crate::{AGENDA, AI, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
     const BIG: Grid = (11, 6);
     const ALL: Shown = [true; COUNT];
@@ -278,11 +278,11 @@ mod tests {
         // Sans musique ni notifications, les autres remontent.
         assert_eq!(at(l.arrange(without(&[MUSIC, NOTIFICATIONS]), BIG)), [None, Some((1, 0)), Some((0, 0)), Some((0, 1)), None, Some((1, 2)), Some((0, 2))]);
         // Une petite carte dont la voisine est cachée se cale contre le bord.
-        assert_eq!(l.arrange(without(&[WEATHER, CLAUDE]), BIG)[GITHUB], Some(Place { col: 0, row: 4, wide: false }));
+        assert_eq!(l.arrange(without(&[WEATHER, AI]), BIG)[GITHUB], Some(Place { col: 0, row: 4, wide: false }));
         assert_eq!(l.arrange([false; COUNT], BIG), [None; COUNT]);
         // Un autre groupe ne bouge pas, et la pile s'est refermée quand l'heure et la météo l'ont quittée.
         let far = l.shift(ALL, BIG, CLOCK, (8, 3)).shift(ALL, BIG, WEATHER, (8, 5));
-        assert_eq!((far.places[MUSIC].row, far.places[AGENDA].row, far.places[CLAUDE].row), (0, 1, 3));
+        assert_eq!((far.places[MUSIC].row, far.places[AGENDA].row, far.places[AI].row), (0, 1, 3));
         let seen = at(far.arrange(without(&[MUSIC]), BIG));
         assert_eq!((seen[CLOCK], seen[WEATHER], seen[AGENDA]), (Some((8, 3)), Some((8, 5)), Some((0, 0))));
     }
@@ -291,7 +291,7 @@ mod tests {
     fn petit_ecran() {
         // Quatre rangées : la cinquième passe dans deux colonnes de plus, dans le même ordre.
         let seen = at(Layout::default().arrange(ALL, (8, 4)));
-        assert_eq!((seen[GITHUB], seen[CLAUDE]), (Some((3, 0)), Some((2, 0))));
+        assert_eq!((seen[GITHUB], seen[AI]), (Some((3, 0)), Some((2, 0))));
         // Trop petit pour tout : ce qui ne tient pas n'est pas montré, et rien ne se recouvre.
         let tiny = Layout::default().arrange(ALL, (2, 3));
         assert!(sound(&tiny, (2, 3)) && tiny.iter().flatten().count() == 4);
@@ -311,13 +311,13 @@ mod tests {
         assert_eq!(down.places[CLOCK], Place { col: 1, row: 0, wide: false });
         // Tout au bout, elle suit les autres qui remontent ; au loin, elle reste où on l'a lâchée, sans sortir de l'écran.
         let last = l.shift(ALL, BIG, MUSIC, (-4, 40)).places;
-        assert_eq!((last[CLOCK].row, last[CLAUDE].row, last[MUSIC].row), (0, 3, 4));
+        assert_eq!((last[CLOCK].row, last[AI].row, last[MUSIC].row), (0, 3, 4));
         let away = l.shift(ALL, BIG, MUSIC, (40, 40)).places;
         assert_eq!((away[MUSIC], away[CLOCK].row), (Place { col: 9, row: 5, wide: true }, 0));
         // Un trou voulu reste un trou : la dernière carte peut s'écarter, et une petite seule choisir son côté.
-        let alone = l.shift(ALL, BIG, GITHUB, (8, 0)).shift(ALL, BIG, CLAUDE, (1, 4));
-        assert_eq!((alone.places[CLAUDE].col, alone.places[CLAUDE].row), (1, 4));
-        assert_eq!(alone.shift(ALL, BIG, CLAUDE, (0, 5)).places[CLAUDE].row, 5);
+        let alone = l.shift(ALL, BIG, GITHUB, (8, 0)).shift(ALL, BIG, AI, (1, 4));
+        assert_eq!((alone.places[AI].col, alone.places[AI].row), (1, 4));
+        assert_eq!(alone.shift(ALL, BIG, AI, (0, 5)).places[AI].row, 5);
         // La météo passe de l'autre côté de l'heure, qui prend sa place au bord.
         let side = l.shift(ALL, BIG, WEATHER, (2, 1)).places;
         assert_eq!((side[CLOCK].col, side[WEATHER].col), (0, 1));
@@ -342,7 +342,7 @@ mod tests {
     fn largeur() {
         let l = Layout::default().resize(ALL, BIG, CLOCK, true);
         assert_eq!(l.places[CLOCK], Place { col: 0, row: 1, wide: true });
-        assert_eq!((l.places[WEATHER].row, l.places[AGENDA].row, l.places[CLAUDE].row), (2, 3, 5));
+        assert_eq!((l.places[WEATHER].row, l.places[AGENDA].row, l.places[AI].row), (2, 3, 5));
         assert_eq!(Layout::default().resize(ALL, BIG, AGENDA, false).places[AGENDA], Place { col: 0, row: 2, wide: false });
     }
 
@@ -351,14 +351,14 @@ mod tests {
         let l = Layout::default();
         let there = l.corner(ALL, BIG, true, true);
         // La musique reste en haut du groupe et l'heure à gauche de la météo.
-        assert_eq!((there.places[MUSIC].row, there.places[CLAUDE].row, there.places[CLOCK].col, there.places[WEATHER].col), (4, 0, 0, 1));
+        assert_eq!((there.places[MUSIC].row, there.places[AI].row, there.places[CLOCK].col, there.places[WEATHER].col), (4, 0, 0, 1));
         assert_eq!(there.corner(ALL, BIG, false, false), l);
         // Une carte à l'écart ne prend pas le coin à la place des autres.
         let apart = l.shift(ALL, BIG, GITHUB, (6, 2)).corner(ALL, BIG, true, true);
-        assert_eq!((apart.places[CLAUDE].col, apart.places[CLAUDE].row, apart.places[GITHUB].col, apart.places[GITHUB].row), (0, 0, 6, 2));
+        assert_eq!((apart.places[AI].col, apart.places[AI].row, apart.places[GITHUB].col, apart.places[GITHUB].row), (0, 0, 6, 2));
         let (screen, card) = ((1920.0, 1040.0), l.places[CLOCK]);
         assert_eq!(l.origin(card, screen, 1.0), (1596.0, 176.0));
-        assert_eq!(there.origin(there.places[CLAUDE], screen, 1.0), (176.0, 878.0));
+        assert_eq!(there.origin(there.places[AI], screen, 1.0), (176.0, 878.0));
         for l in [l, there] {
             for p in l.places {
                 assert_eq!(l.nearest(p.span(), l.origin(p, screen, 0.33), screen, 0.33), (p.col, p.row));

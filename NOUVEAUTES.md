@@ -1,5 +1,12 @@
 # Nouveautés
 
+## 1.9.0
+
+- **Le module Claude devient « IA »** : il suit aussi ChatGPT, Copilot et Gemini avec ton abonnement, et les API d’OpenAI, d’Anthropic, d’OpenRouter et de DeepSeek avec une clé. Choisis les tiennes dans la page « IA » des paramètres : un guide montre comment relier chacune.
+- **Plusieurs IA sur une carte** : chacune a sa ligne, avec sa limite la plus entamée ou la dépense du mois. Un clic ouvre la page d’usage de l’IA cliquée.
+- **Le détail au passage de la souris** : arrête la souris sur la carte pour voir toutes les limites et l’heure où elles repartent de zéro.
+- **Clés protégées** : elles sont chiffrées par Windows, restent sur ce PC et s’effacent d’un clic.
+
 ## 1.8.1
 
 - **Menu des paramètres** : « Disposition » passe avant « Général », et le numéro de version est maintenant tout en bas. Un point orange sur « Général » signale une mise à jour.

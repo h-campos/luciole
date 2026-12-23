@@ -2,16 +2,17 @@
 //! Comme les cartes, elles se dessinent et se testent hors écran.
 
 use crate::agenda::Event;
-use crate::cards::Agenda;
+use crate::cards::{Agenda, summary};
 use crate::apps::App;
 use crate::layout::{self, Layout, Place};
 use crate::draw::{Canvas, DIM, HOT, OFF, ON, Weight::*, measure, mix};
 use crate::update::VERSION;
 use crate::settings::{City, NAMES, Settings};
-use crate::{AGENDA, CLAUDE, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
+use crate::usage::{Access, Failure, SOURCES, States, shown as shown_ais};
+use crate::{AGENDA, AI, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
 /// Les paramètres sont en largeur, avec un menu ; la présentation est en hauteur, une étape à la fois.
-const SETTINGS: (i32, i32) = (600, 488);
+const SETTINGS: (i32, i32) = (600, 500);
 const TOUR: (i32, i32) = (440, 560);
 /// Le choix des modules est plus large : toutes les cartes y sont, à leur vraie taille.
 const WALL: (i32, i32) = (860, 560);
@@ -49,8 +50,12 @@ pub enum Action {
     Field,
     Apply,
     City(usize),
-    /// Relie un agenda, ou arrête d'attendre son lien.
+    /// Relie un agenda, ou arrête d'attendre ce que demande le guide ouvert.
     Link(usize),
+    /// Montre ou cache une IA, ou ouvre son guide si elle n'est pas reliée.
+    Ai(usize),
+    /// Efface la clé d'une API.
+    Forget(usize),
     /// Une carte de la disposition : se glisse, ou se choisit d'un clic.
     Tile(usize),
     /// Une ou deux colonnes pour une carte.
@@ -65,8 +70,8 @@ pub enum Action {
     /// Ouvre la page de Windows qui autorise la lecture des notifications.
     Access,
     Startup,
-    /// Page d'installation de l'outil dont GitHub ou Claude a besoin.
-    Tool(usize),
+    /// Page d'installation de l'outil dont la carte GitHub a besoin.
+    Gh,
     /// Cherche une mise à jour, l'installe, ou montre ce qu'elle change.
     Check,
     Install,
@@ -99,7 +104,7 @@ pub enum Step {
 
 /// Étapes de la présentation : seules les cartes choisies qui ont quelque chose à régler ont la leur.
 pub fn steps(settings: &Settings) -> Vec<Step> {
-    let setup = [WEATHER, AGENDA, NOTIFICATIONS, GITHUB].into_iter().filter(|card| !settings.hidden[*card]).map(Step::Setup);
+    let setup = [WEATHER, AGENDA, NOTIFICATIONS, GITHUB, AI].into_iter().filter(|card| !settings.hidden[*card]).map(Step::Setup);
     [Step::Welcome, Step::Modules].into_iter().chain(setup).chain([Step::Done]).collect()
 }
 
@@ -254,16 +259,17 @@ pub struct Panel {
     pub caret: bool,
     /// Page de la liste des applications.
     pub sheet: usize,
-    /// Service dont le guide est ouvert et dont on attend le lien dans le presse-papiers.
+    /// Guide ouvert, par son rang dans `GUIDES` : on attend un lien, une clé ou un outil.
     pub wait: Option<usize>,
+    /// API qu'on vient d'éteindre, et dont la clé peut s'effacer.
+    pub forget: Option<usize>,
     /// Lien d'agenda dont le retrait attend un second clic.
     pub confirm: Option<usize>,
     /// Réponse à la dernière action ; `true` si c'est un problème.
     pub note: Option<(bool, String)>,
     pub startup: bool,
-    /// Outils présents sur ce PC, dont dépendent les cartes GitHub et Claude.
+    /// L'outil dont dépend la carte GitHub est sur ce PC.
     pub gh: bool,
-    pub claude: bool,
     /// Étape en cours de la présentation, si elle est ouverte.
     pub tour: Option<usize>,
     /// Carte dont la disposition montre la largeur, et celle qu'on fait glisser.
@@ -327,8 +333,8 @@ impl Panel {
     }
 
     pub fn enter(&mut self, page: usize, settings: &Settings) {
-        let Self { hover, focus, keys, startup, gh, claude, tour, pick, .. } = *self;
-        *self = Self { page, hover, focus, keys, startup, gh, claude, tour, pick, ..Default::default() };
+        let Self { hover, focus, keys, startup, gh, tour, pick, .. } = *self;
+        *self = Self { page, hover, focus, keys, startup, gh, tour, pick, ..Default::default() };
         match page {
             WEATHER => self.field.set(settings.city.as_ref().map_or("", |c| &c.name)),
             GITHUB => self.field.set(&settings.github),
@@ -359,6 +365,7 @@ pub struct Facts<'a> {
     pub agenda: &'a Agenda,
     /// Services dont un lien est enregistré, dans l'ordre de `SERVICES`.
     pub linked: [bool; 2],
+    pub ais: &'a States,
     pub login: Option<&'a str>,
     /// Cartes dont le dernier relevé n'a pas abouti.
     pub failed: [bool; COUNT],
@@ -374,7 +381,12 @@ impl Facts<'_> {
 
     /// Une carte affichée qui demande de l'aide.
     fn trouble(&self, card: usize) -> bool {
-        !self.settings.hidden[card] && (self.failed[card] || card == AGENDA && (0..2).any(|s| self.refused(s)))
+        let own = match card {
+            AGENDA => (0..2).any(|s| self.refused(s)),
+            AI => shown_ais(self.ais, &self.settings.asleep).iter().any(|(_, state)| state.failure.is_some()),
+            _ => false,
+        };
+        !self.settings.hidden[card] && (self.failed[card] || own)
     }
 }
 
@@ -470,13 +482,18 @@ impl Sheet<'_> {
         self.zone(action, x - 6.0, y - 4.0, w + 12.0, 182.0);
     }
 
-    /// Une application, allumée ou éteinte d'un clic.
-    fn chip(&mut self, x: f32, y: f32, w: f32, app: &App, on: bool, action: Action) {
+    /// Fond d'un choix qui s'allume ou s'éteint d'un clic : plein, ou un simple contour.
+    fn plate(&mut self, x: f32, y: f32, w: f32, on: bool, action: Action) {
         let hot = self.hot(action);
         self.c.pill(x, y, w, 34.0, 9.0, if on && hot { HOVER } else { RAISED });
         if !on {
             self.c.pill(x + 1.0, y + 1.0, w - 2.0, 32.0, 8.0, if hot { 0x131315 } else { INK });
         }
+    }
+
+    /// Une application, allumée ou éteinte d'un clic.
+    fn chip(&mut self, x: f32, y: f32, w: f32, app: &App, on: bool, action: Action) {
+        self.plate(x, y, w, on, action);
         let color = if on { ON } else { DIM };
         self.c.logo(&app.logo, x as i32 + 11, y as i32 + 9, color);
         self.c.text(&app.name, x + 34.0, y + if app.blocked { 15.0 } else { 21.0 }, 12.0, Regular, color, 0.0, if app.blocked { w - 44.0 } else { w - 68.0 });
@@ -597,7 +614,7 @@ fn page(s: &mut Sheet, facts: &Facts) {
     }
     if let Some(service) = s.panel.wait {
         s.c.text(GUIDES[service].title, s.left, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
-        return guide(s, service, 58.0, 72.0);
+        return guide(s, facts, service, 58.0, 72.0);
     }
     stage(s, facts);
     let panel = s.panel;
@@ -614,6 +631,7 @@ fn page(s: &mut Sheet, facts: &Facts) {
             MUSIC => "Se cache quand rien ne joue, 5 min après une pause",
             AGENDA => "Se cache tant qu’aucun agenda n’est relié",
             NOTIFICATIONS => "Se cache quand il n’y a rien de nouveau",
+            AI => "Se cache tant qu’aucune IA n’est reliée",
             _ => "",
         };
         s.switch(ROWS, "Afficher sur le bureau", detail, !facts.settings.hidden[page], Action::Show(page));
@@ -623,17 +641,7 @@ fn page(s: &mut Sheet, facts: &Facts) {
     match page {
         CLOCK => s.notes(below + 28.0, &[("Un point par minute. Le point orange est la minute en cours.", false)]),
         MUSIC => s.notes(below + 28.0, &[("Suit Spotify : titre, pochette, lecture et volume.", false)]),
-        WEATHER | AGENDA | NOTIFICATIONS | GITHUB => setup(s, facts, page, below),
-        CLAUDE if !panel.claude => {
-            s.label(s.left, below, 250.0, "Claude Code introuvable", "La carte lit ton usage avec Claude Code", HOT);
-            s.button(s.right(), below + 8.0, "L’installer", true, Action::Tool(CLAUDE));
-        }
-        CLAUDE => {
-            s.notes(below + 28.0, &[("Grand anneau : session de 5 heures. Petit anneau : semaine.", false), ("Un anneau devient orange à partir de 80 %.", false)]);
-            if facts.failed[CLAUDE] {
-                s.notes(below + 74.0, &[("Claude Code ne répond pas. Vérifie qu’il est connecté.", true)]);
-            }
-        }
+        WEATHER | AGENDA | NOTIFICATIONS | GITHUB | AI => setup(s, facts, page, below),
         _ => {
             s.switch(ROWS, "Lancer avec Windows", "", panel.startup, Action::Startup);
             s.rule(below);
@@ -642,7 +650,7 @@ fn page(s: &mut Sheet, facts: &Facts) {
             s.label(s.left, below + ROW, 220.0, "Présentation", "Choisir et régler les modules pas à pas", DIM);
             s.button(s.right(), below + ROW + 8.0, "Revoir", false, Action::Tour);
             s.rule(below + 2.0 * ROW);
-            s.notes(below + 2.0 * ROW + 28.0, &[("Tes paramètres et tes liens d’agenda restent sur ce PC.", false)]);
+            s.notes(below + 2.0 * ROW + 28.0, &[("Tes paramètres, tes liens d’agenda et tes clés restent sur ce PC.", false)]);
         }
     }
 }
@@ -727,6 +735,7 @@ fn setup(s: &mut Sheet, facts: &Facts, card: usize, y: f32) {
         WEATHER => weather(s, facts, y),
         AGENDA => agenda(s, facts, y),
         GITHUB => github(s, facts, y),
+        AI => ais(s, facts, y),
         _ if facts.failed[NOTIFICATIONS] => {
             s.label(s.left, y, 260.0, "Lecture bloquée", "Windows refuse l’accès aux notifications", HOT);
             s.button(s.right(), y + 8.0, "Autoriser", true, Action::Access);
@@ -836,16 +845,13 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
         }
         Step::Modules => {
             s.center(77.0, 20.0, true, "Choisis tes modules");
-            let lacks = |here: bool, card: usize| !here && !facts.settings.hidden[card];
-            let (text, color) = match (lacks(s.panel.gh, GITHUB), lacks(s.panel.claude, CLAUDE)) {
-                (false, false) => ("Voici les cartes en taille réelle. Celles qui attendent tes informations montrent un exemple.", DIM),
-                (true, false) => ("GitHub a besoin de l’outil gh, absent de ce PC.", HOT),
-                (false, true) => ("Claude a besoin de Claude Code, absent de ce PC.", HOT),
-                (true, true) => ("GitHub et Claude ont besoin d’outils absents de ce PC.", HOT),
+            let (text, color) = match !s.panel.gh && !facts.settings.hidden[GITHUB] {
+                true => ("GitHub a besoin de l’outil gh, absent de ce PC.", HOT),
+                false => ("Voici les cartes en taille réelle. Celles qui attendent tes informations montrent un exemple.", DIM),
             };
             s.c.text(text, middle, 98.0, 12.0, Regular, color, 0.5, 796.0);
             // Cinq colonnes de cartes carrées ; une carte large en occupe deux.
-            for (card, column, row) in [(MUSIC, 0, 0), (CLOCK, 2, 0), (WEATHER, 3, 0), (GITHUB, 4, 0), (AGENDA, 0, 1), (NOTIFICATIONS, 2, 1), (CLAUDE, 4, 1)] {
+            for (card, column, row) in [(MUSIC, 0, 0), (CLOCK, 2, 0), (WEATHER, 3, 0), (GITHUB, 4, 0), (AGENDA, 0, 1), (NOTIFICATIONS, 2, 1), (AI, 4, 1)] {
                 if let Some(image) = facts.all.get(card) {
                     s.module(32.0 + column as f32 * 162.0, 112.0 + row as f32 * 184.0, card, image, !facts.settings.hidden[card]);
                 }
@@ -854,7 +860,7 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
         Step::Setup(_) if s.panel.wait.is_some() => {
             let service = s.panel.wait.unwrap_or_default();
             s.center(80.0, 20.0, true, GUIDES[service].title);
-            guide(s, service, 98.0, 66.0);
+            guide(s, facts, service, 98.0, 66.0);
         }
         Step::Setup(card) => {
             dots(&mut s.c, 60.0, 22, |x, y| 0.75 * glow(x, y, middle, 144.0, facts.card.as_ref().map_or(150.0, |c| c.w as f32 * 0.5 + 100.0)));
@@ -865,6 +871,7 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
                 WEATHER => "Où es-tu ?",
                 AGENDA => "Relie tes agendas",
                 NOTIFICATIONS => "Qui peut te prévenir ?",
+                AI => "Quelles IA utilises-tu ?",
                 _ => "Relie ton GitHub",
             };
             s.center(262.0, 20.0, true, title);
@@ -905,6 +912,7 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
         Step::Setup(WEATHER) if facts.settings.city.is_none() => ("Plus tard", false),
         Step::Setup(AGENDA) if facts.linked == [false; 2] => ("Plus tard", false),
         Step::Setup(GITHUB) if !s.panel.gh => ("Plus tard", false),
+        Step::Setup(AI) if shown_ais(facts.ais, &facts.settings.asleep).is_empty() => ("Plus tard", false),
         _ => ("Suivant", true),
     };
     let (back, ink) = match s.hot(Action::Next) {
@@ -920,7 +928,11 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
 fn desktop(s: &mut Sheet, facts: &Facts) {
     // Huit colonnes et cinq rangées de cases, de quatre points chacune.
     let layout = &facts.settings.layout;
-    let places = layout.arrange(std::array::from_fn(|card| !facts.settings.hidden[card] && (card != AGENDA || facts.linked != [false; 2])), (8, 5));
+    let places = layout.arrange(std::array::from_fn(|card| !facts.settings.hidden[card] && match card {
+        AGENDA => facts.linked != [false; 2],
+        AI => !shown_ais(facts.ais, &facts.settings.asleep).is_empty(),
+        _ => true,
+    }), (8, 5));
     let (left, top, step) = (92.0, 74.0, 8.0);
     let lit = |col: i32, row: i32| {
         places.iter().flatten().any(|p| {
@@ -1039,23 +1051,42 @@ fn agenda(s: &mut Sheet, facts: &Facts, top: f32) {
 /// Rectangle allumé d'un dessin du guide : colonne, ligne, largeur, hauteur, couleur.
 type Lit = (i32, i32, i32, i32, u32);
 
-/// Comment copier le lien d'un agenda. Chaque étape a un titre, une explication et un dessin, où l'orange montre où cliquer.
+/// Comment relier un agenda ou une IA. Chaque étape a un titre, une explication et un dessin, où l'orange montre où cliquer.
 struct Guide {
     title: &'static str,
-    steps: [(&'static str, &'static str, &'static [Lit]); 4],
+    steps: &'static [(&'static str, &'static str, &'static [Lit])],
     /// Boutons de droite à gauche, avec la page que chacun ouvre.
     sites: &'static [(&'static str, &'static str)],
-    /// Quand l'étape décrite n'existe pas à l'écran.
+    /// Quand l'étape décrite n'existe pas à l'écran, ou ce que Luciole fait de cet accès.
     blocked: &'static str,
 }
 
 const GREY: u32 = 0x5a5a62;
 
-/// Les noms entre guillemets sont ceux des pages d'aide de Google et de Microsoft.
-const GUIDES: [Guide; 2] = [
+/// Une flèche vers un plateau : télécharger.
+const DOWNLOAD: &[Lit] = &[(10, 0, 2, 5, HOT), (7, 4, 8, 1, HOT), (8, 5, 6, 1, HOT), (9, 6, 4, 1, HOT), (10, 7, 2, 1, HOT), (4, 8, 1, 3, GREY), (17, 8, 1, 3, GREY), (4, 10, 14, 1, GREY)];
+/// Un terminal, avec une commande tapée.
+const TERMINAL: &[Lit] = &[(1, 0, 20, 1, GREY), (2, 3, 1, 1, ON), (3, 4, 1, 1, ON), (2, 5, 1, 1, ON), (6, 4, 6, 1, HOT), (13, 4, 4, 1, HOT), (2, 8, 11, 1, GREY)];
+/// Une coche.
+const DONE: &[Lit] = &[(6, 5, 1, 2, ON), (7, 6, 1, 2, ON), (8, 7, 1, 2, ON), (9, 8, 1, 2, ON), (10, 7, 1, 2, ON), (11, 6, 1, 2, ON), (12, 5, 1, 2, ON), (13, 4, 1, 2, ON), (14, 3, 1, 2, ON), (15, 2, 1, 2, ON)];
+/// Une page web, avec un bouton en haut à droite.
+const PAGE: &[Lit] = &[(1, 1, 7, 1, ON), (15, 1, 6, 2, HOT), (1, 5, 20, 1, GREY), (1, 7, 20, 1, GREY), (1, 9, 20, 1, GREY)];
+/// Une clé.
+const KEY: &[Lit] = &[(3, 3, 4, 1, HOT), (2, 4, 1, 4, HOT), (7, 4, 1, 1, HOT), (7, 7, 1, 1, HOT), (3, 8, 4, 1, HOT), (7, 5, 12, 2, HOT), (14, 7, 1, 2, HOT), (17, 7, 1, 2, HOT)];
+/// Une fenêtre où s'affiche la clé, à copier.
+const COPY: &[Lit] = &[(2, 0, 18, 1, GREY), (2, 11, 18, 1, GREY), (2, 0, 1, 12, GREY), (19, 0, 1, 12, GREY), (5, 3, 6, 1, ON), (5, 6, 12, 2, HOT)];
+
+const AFTER_TOOL: (&str, &str, &[Lit]) = ("Reviens ici", "Luciole reconnaît l’outil toute seule et lit seulement ton usage.", DONE);
+const TOOL_SAFE: &str = "Luciole demande ton usage à cet outil. Elle ne voit ni ton mot de passe, ni tes conversations.";
+const ADMIN_SAFE: &str = "Cette clé permet aussi de gérer l’organisation. Luciole la garde chiffrée sur ce PC et ne lit que la dépense du mois.";
+const KEY_SAFE: &str = "Cette clé permet aussi d’utiliser ton crédit. Luciole la garde chiffrée sur ce PC et ne lit que ton solde.";
+
+/// Les agendas, dans l'ordre de `SERVICES`, puis les IA, dans l'ordre de `usage::SOURCES`.
+/// Les noms entre guillemets sont ceux des pages des services.
+const GUIDES: [Guide; SERVICES.len() + SOURCES.len()] = [
     Guide {
         title: "Relier Google Agenda",
-        steps: [
+        steps: &[
             ("Ouvre les paramètres", "Le bouton « Ouvrir Google Agenda », plus bas, t’y emmène.", &[(9, 2, 6, 1, HOT), (14, 2, 1, 6, HOT), (13, 3, 1, 1, HOT), (12, 4, 1, 1, HOT), (11, 5, 1, 1, HOT), (10, 6, 1, 1, HOT), (9, 7, 1, 1, HOT), (8, 8, 1, 1, HOT), (7, 9, 1, 1, HOT)]),
             ("Choisis ton agenda", "Clique sur son nom, à gauche, sous « Paramètres de mes agendas ».", &[(1, 1, 8, 1, GREY), (1, 4, 6, 2, HOT), (1, 8, 5, 1, GREY), (1, 10, 7, 1, GREY), (12, 1, 6, 1, GREY), (12, 4, 9, 1, GREY), (12, 6, 9, 1, GREY), (12, 8, 5, 1, GREY)]),
             ("Va à « Intégrer l’agenda »", "Dans le menu qui s’ouvre sous son nom.", &[(1, 1, 6, 1, ON), (3, 3, 5, 1, GREY), (3, 5, 6, 1, GREY), (3, 7, 7, 2, HOT), (3, 10, 4, 1, GREY), (13, 1, 6, 1, GREY), (13, 4, 8, 1, GREY), (13, 6, 8, 1, GREY), (13, 8, 5, 1, GREY)]),
@@ -1066,7 +1097,7 @@ const GUIDES: [Guide; 2] = [
     },
     Guide {
         title: "Relier Outlook",
-        steps: [
+        steps: &[
             ("Ouvre les paramètres", "Ouvre ton Outlook avec un bouton plus bas, puis clique sur la roue dentée.", &[(1, 1, 5, 1, GREY), (8, 1, 7, 1, GREY), (18, 1, 3, 1, HOT), (19, 0, 1, 3, HOT), (1, 4, 20, 1, GREY), (1, 7, 20, 1, GREY), (1, 10, 20, 1, GREY)]),
             ("Va à « Calendriers partagés »", "Dans la partie « Calendrier » des paramètres.", &[(1, 1, 4, 1, GREY), (1, 3, 5, 1, ON), (1, 5, 3, 1, GREY), (8, 1, 5, 1, GREY), (8, 3, 4, 1, GREY), (8, 5, 6, 2, HOT), (8, 8, 5, 1, GREY), (16, 1, 5, 1, GREY), (16, 3, 5, 1, GREY)]),
             ("Publie ton calendrier", "Sous « Publier un calendrier » : choisis-le, avec tous les détails, puis « Publier ».", &[(1, 1, 9, 1, ON), (1, 4, 9, 2, GREY), (12, 4, 9, 2, GREY), (1, 8, 6, 2, HOT)]),
@@ -1075,7 +1106,96 @@ const GUIDES: [Guide; 2] = [
         sites: &[("Compte pro", Event::OUTLOOK_WORK), ("Compte perso", Event::OUTLOOK_HOME)],
         blocked: "Impossible de publier, ou pas de choix avec les détails ? Ton entreprise le bloque : vois avec l’administrateur.",
     },
+    Guide {
+        title: "Relier Claude",
+        steps: &[
+            ("Installe Claude Code", "C’est l’outil officiel d’Anthropic. Le bouton plus bas ouvre sa page.", DOWNLOAD),
+            ("Connecte ton compte", "Dans un terminal, écris « claude », puis suis ce qui s’affiche.", TERMINAL),
+            AFTER_TOOL,
+        ],
+        sites: &[("Installer Claude Code", "https://claude.com/product/claude-code")],
+        blocked: TOOL_SAFE,
+    },
+    Guide {
+        title: "Relier ChatGPT",
+        steps: &[
+            ("Installe Codex", "C’est l’outil officiel d’OpenAI. Le bouton plus bas ouvre sa page.", DOWNLOAD),
+            ("Connecte ton compte ChatGPT", "Dans un terminal, écris « codex login ».", TERMINAL),
+            AFTER_TOOL,
+        ],
+        sites: &[("Installer Codex", "https://developers.openai.com/codex/cli")],
+        blocked: TOOL_SAFE,
+    },
+    Guide {
+        title: "Relier Copilot",
+        steps: &[
+            ("Installe l’outil gh", "C’est l’outil officiel de GitHub. Le bouton plus bas ouvre sa page.", DOWNLOAD),
+            ("Connecte ton compte GitHub", "Dans un terminal, écris « gh auth login ».", TERMINAL),
+            AFTER_TOOL,
+        ],
+        sites: &[("Installer gh", "https://cli.github.com/")],
+        blocked: TOOL_SAFE,
+    },
+    Guide {
+        title: "Relier Gemini",
+        steps: &[
+            ("Installe Antigravity CLI", "C’est l’outil officiel de Google. Le bouton plus bas ouvre sa page.", DOWNLOAD),
+            ("Connecte ton compte Google", "Dans un terminal, écris « agy login ».", TERMINAL),
+            AFTER_TOOL,
+        ],
+        sites: &[("Installer Antigravity", "https://antigravity.google/docs/cli/install")],
+        blocked: TOOL_SAFE,
+    },
+    Guide {
+        title: "Relier l’API OpenAI",
+        steps: &[
+            ("Ouvre la page des clés admin", "Il faut être propriétaire de l’organisation.", PAGE),
+            ("Crée une clé admin", "« Create new admin key ». Une clé ordinaire ne donne pas les dépenses.", KEY),
+            ("Copie-la", "Elle commence par « sk-admin- » et ne s’affiche qu’une fois.", COPY),
+        ],
+        sites: &[("Ouvrir les clés OpenAI", "https://platform.openai.com/settings/organization/admin-keys")],
+        blocked: ADMIN_SAFE,
+    },
+    Guide {
+        title: "Relier l’API Anthropic",
+        steps: &[
+            ("Ouvre la page des clés admin", "Avec un compte individuel, crée d’abord une organisation.", PAGE),
+            ("Crée une clé admin", "Une clé ordinaire ne donne pas les dépenses.", KEY),
+            ("Copie-la", "Elle commence par « sk-ant-admin » et ne s’affiche qu’une fois.", COPY),
+        ],
+        sites: &[("Ouvrir les clés Anthropic", "https://platform.claude.com/keys/admin-keys")],
+        blocked: ADMIN_SAFE,
+    },
+    Guide {
+        title: "Relier OpenRouter",
+        steps: &[
+            ("Ouvre la page des clés", "Le bouton plus bas t’y emmène.", PAGE),
+            ("Crée une clé", "Avec un plafond, la carte suit ce plafond. Sinon, elle montre ton solde.", KEY),
+            ("Copie-la", "Elle commence par « sk-or- » et ne s’affiche qu’une fois.", COPY),
+        ],
+        sites: &[("Ouvrir les clés OpenRouter", "https://openrouter.ai/keys")],
+        blocked: KEY_SAFE,
+    },
+    Guide {
+        title: "Relier DeepSeek",
+        steps: &[
+            ("Ouvre la page des clés", "Le bouton plus bas t’y emmène.", PAGE),
+            ("Crée une clé", "La carte montrera le solde de ton compte.", KEY),
+            ("Copie-la", "Elle commence par « sk- » et ne s’affiche qu’une fois.", COPY),
+        ],
+        sites: &[("Ouvrir les clés DeepSeek", "https://platform.deepseek.com/api_keys")],
+        blocked: KEY_SAFE,
+    },
 ];
+
+/// Rang du guide d'une IA, et l'inverse ; les premiers sont ceux des agendas.
+pub fn guide_of(source: usize) -> usize {
+    SERVICES.len() + source
+}
+
+pub fn source_of(guide: usize) -> Option<usize> {
+    guide.checked_sub(SERVICES.len())
+}
 
 /// Page ouverte par un bouton du guide.
 pub fn site(service: usize, i: usize) -> &'static str {
@@ -1085,8 +1205,8 @@ pub fn site(service: usize, i: usize) -> &'static str {
 /// Place laissée au texte d'une étape, entre son numéro et son dessin.
 const TEXT: f32 = WIDE - 30.0 - 112.0;
 
-/// Le guide d'un service, affiché en attendant son lien : quatre étapes espacées de `pitch`, à partir de `top`.
-fn guide(s: &mut Sheet, service: usize, top: f32, pitch: f32) {
+/// Un guide, affiché en attendant un lien, une clé ou un outil : ses étapes espacées de `pitch`, à partir de `top`.
+fn guide(s: &mut Sheet, facts: &Facts, service: usize, top: f32, pitch: f32) {
     let Guide { steps, sites, blocked, .. } = &GUIDES[service];
     for (i, (title, detail, shape)) in steps.iter().enumerate() {
         let (x, y) = (s.left + 30.0, top + i as f32 * pitch);
@@ -1105,7 +1225,7 @@ fn guide(s: &mut Sheet, service: usize, top: f32, pitch: f32) {
         }
     }
 
-    let y = top + 4.0 * pitch + 6.0;
+    let y = top + steps.len() as f32 * pitch + 6.0;
     let mut right = s.right();
     for (i, (name, _)) in sites.iter().enumerate() {
         right = s.button(right, y, name, true, Action::Visit(i)) - 8.0;
@@ -1114,18 +1234,66 @@ fn guide(s: &mut Sheet, service: usize, top: f32, pitch: f32) {
 
     let (trouble, state) = match &s.panel.note {
         Some((trouble, text)) => (*trouble, text.as_str()),
-        None => (false, "En attente du lien. Copie-le, Luciole s’occupe du reste."),
+        None => match source_of(service).map(|i| SOURCES[i].access) {
+            None => (false, "En attente du lien. Copie-le, Luciole s’occupe du reste."),
+            Some(Access::Key) => (false, "En attente de la clé. Copie-la, Luciole s’occupe du reste."),
+            Some(Access::Tool(..)) => (false, "En attente. Luciole vérifie quand tu reviens sur cette fenêtre."),
+        },
     };
     s.c.disc(s.left + 3.0, y + 48.0, 3.0, HOT);
     s.c.text(state, s.left + 14.0, y + 52.0, 12.0, Regular, if trouble { HOT } else { ON }, 0.0, WIDE - 14.0);
     let (first, second) = crate::draw::wrap(blocked, 11.5, Regular, WIDE);
     s.notes(y + 74.0, &[(first, false), (second, false)]);
+    // Une clé refusée peut se remplacer, ou s'effacer.
+    if let Some(source) = source_of(service).filter(|i| SOURCES[*i].access == Access::Key && facts.ais[*i].failure != Some(Failure::Missing)) {
+        s.rule(y + 108.0);
+        s.label(s.left, y + 108.0, 230.0, "Une clé est déjà enregistrée", "La nouvelle la remplacera", DIM);
+        s.button(s.right(), y + 116.0, "Oublier la clé", false, Action::Forget(source));
+    }
+}
+
+/// Les IA : les abonnements à gauche, les API à droite. Un clic en montre ou en cache une, ou ouvre son guide.
+fn ais(s: &mut Sheet, facts: &Facts, y: f32) {
+    let w = (WIDE - 8.0) / 2.0;
+    for (x, title) in [(s.left, "Abonnements"), (s.left + w + 8.0, "API, avec une clé")] {
+        s.c.text(title, x, y + 17.0, 11.0, Semibold, 0x77777f, 0.0, w);
+    }
+    let (now, shown) = (crate::local_minutes(), shown_ais(facts.ais, &facts.settings.asleep));
+    for (i, source) in SOURCES.iter().enumerate() {
+        let (x, y) = (s.left + (i / 4) as f32 * (w + 8.0), y + 25.0 + (i % 4) as f32 * 38.0);
+        let (state, asleep) = (&facts.ais[i], facts.settings.asleep.0[i]);
+        let lit = shown.iter().any(|(there, _)| *there == i);
+        let (text, color) = match (state.failure, source.access) {
+            (Some(Failure::Missing), Access::Tool(_, name)) => (format!("Avec {name}"), DIM),
+            (Some(Failure::Missing), Access::Key) => ("Relier".into(), DIM),
+            _ if asleep => ("Masquée".into(), DIM),
+            (Some(Failure::Refused), Access::Key) => ("Clé refusée".into(), HOT),
+            (Some(Failure::Refused), _) => ("Pas connecté".into(), HOT),
+            (Some(Failure::Silent), _) => ("Ne répond pas".into(), HOT),
+            _ => (state.usage.as_ref().map_or("Lecture…".into(), |u| summary(u, now)), DIM),
+        };
+        let action = Action::Ai(i);
+        s.plate(x, y, w, lit, action);
+        s.c.text(source.name, x + 12.0, y + 15.0, 12.0, Regular, if lit { ON } else { DIM }, 0.0, w - 46.0);
+        s.c.text(&text, x + 12.0, y + 27.5, 10.0, Regular, color, 0.0, w - 46.0);
+        s.tick(x + w - 23.0, y + 11.5, lit);
+        s.zone(action, x, y, w, 34.0);
+    }
+    let below = y + 197.0;
+    match (s.panel.forget, &s.panel.note) {
+        (Some(source), _) => {
+            let left = s.button(s.right(), below - 18.0, "Oublier la clé", false, Action::Forget(source));
+            s.c.text(&format!("{} est masquée, sa clé reste ici.", SOURCES[source].name), s.left, below, 11.5, Regular, DIM, 0.0, left - s.left - 8.0);
+        }
+        (None, Some((trouble, text))) => s.notes(below, &[(text, *trouble)]),
+        _ => s.notes(below, &[("Une limite devient orange à partir de 80 %. Clés chiffrées sur ce PC.", false)]),
+    }
 }
 
 fn github(s: &mut Sheet, facts: &Facts, y: f32) {
     if !s.panel.gh {
         s.label(s.left, y, 250.0, "Outil gh introuvable", "La carte lit GitHub avec l’outil officiel gh", HOT);
-        s.button(s.right(), y + 8.0, "L’installer", true, Action::Tool(GITHUB));
+        s.button(s.right(), y + 8.0, "L’installer", true, Action::Gh);
         s.notes(y + 72.0, &[("Une fois installé, connecte-le avec la commande « gh auth login »,", false), ("puis rouvre cette fenêtre.", false)]);
         return;
     }
@@ -1149,6 +1317,7 @@ fn github(s: &mut Sheet, facts: &Facts, y: f32) {
 mod tests {
     use super::*;
     use crate::cards;
+    use crate::usage::{Asleep, Money, Span, State, Usage, Window};
 
     fn city(name: &str, region: &str) -> City {
         City { name: name.into(), region: region.into(), latitude: 0.0, longitude: 0.0 }
@@ -1168,6 +1337,19 @@ mod tests {
     #[test]
     fn pages() {
         let base = Settings { city: Some(city("Nantes", "Loire-Atlantique, France")), ..Default::default() };
+        let missing: States = std::array::from_fn(|_| State { usage: None, failure: Some(Failure::Missing) });
+        let (mut linked_ais, mut odd_ais) = (missing.clone(), missing.clone());
+        let limit = |used| Usage { windows: vec![Window { span: Span::Week, used, reset: i64::MAX }], money: None };
+        let money = |amount, left| Usage { windows: Vec::new(), money: Some(Money { amount, left, sign: '$' }) };
+        linked_ais[0].receive(Ok(limit(61)));
+        linked_ais[1].receive(Ok(limit(100)));
+        linked_ais[2] = State::default();
+        linked_ais[4].receive(Ok(money(12480.0, false)));
+        linked_ais[6].receive(Ok(money(74.5, true)));
+        odd_ais[0].receive(Err(Failure::Silent));
+        odd_ais[1].receive(Err(Failure::Refused));
+        odd_ais[4].receive(Err(Failure::Refused));
+        odd_ais[5] = State::default();
         let odd = Settings { hidden: [true, false, false, false, false, true, false], muted: vec!["Slack".into(), "Visual Studio Code".into()], ..base.clone() };
         let (ready, refused) = (Agenda::Ready(Vec::new(), None), Agenda::Ready(Vec::new(), Some("Outlook")));
         let sample = |page: usize| match page {
@@ -1176,7 +1358,7 @@ mod tests {
             AGENDA => Some(cards::example(AGENDA, 872, true)),
             NOTIFICATIONS => Some(cards::notifications(&[], true)),
             GITHUB => Some(cards::github(None, false)),
-            CLAUDE => Some(cards::example(CLAUDE, 872, false)),
+            AI => Some(cards::example(AI, 872, false)),
             MUSIC => Some(cards::music_base(&cards::Track { title: "Rien en lecture".into(), artist: "Spotify".into(), ..Default::default() }, true)),
             _ => None,
         };
@@ -1196,9 +1378,9 @@ mod tests {
         let some_app = |name: &str, blocked| App { name: name.into(), logo: crate::draw::Logo::of(name), blocked };
         let apps: Vec<App> = ["Slack", "PowerToys (Preview)", "WhatsApp", "mail.google.com", "Teams", "Visual Studio Code", "Outil Capture d’écran", "Spotify", "NordVPN", "Discord"].iter().map(|n| some_app(n, *n == "Discord")).collect();
         let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872, Layout::default().places[card].wide)).collect();
-        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, seen: [true; COUNT], screen: (1920.0, 1040.0), agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
+        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, seen: [true; COUNT], screen: (1920.0, 1040.0), agenda, linked, ais: if failed.is_empty() { if linked == [false; 2] { &missing } else { &linked_ais } } else { &odd_ais }, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
         for page in (0..=LAST).filter(|p| *p != LAYOUT) {
-            let mut p = Panel { startup: true, gh: true, claude: true, ..Default::default() };
+            let mut p = Panel { startup: true, gh: true, ..Default::default() };
             p.enter(page, &base);
             check(&format!("page-{page}"), &p, facts(page, &base, &ready, [true, true], &[]));
             // Le menu suit le rang des pages : les flèches du clavier descendent comme l'œil.
@@ -1206,7 +1388,7 @@ mod tests {
             menu.sort_by(|a, b| a.y.total_cmp(&b.y));
             assert_eq!(menu.iter().map(|z| z.action).collect::<Vec<_>>(), (0..=LAST).map(Action::Page).collect::<Vec<_>>());
             check(&format!("page-{page}-neuf"), &p, facts(page, &base, &Agenda::Missing, [false; 2], &[]));
-            check(&format!("page-{page}-soucis"), &p, facts(page, &odd, &refused, [false, true], &[WEATHER, NOTIFICATIONS, GITHUB, CLAUDE]));
+            check(&format!("page-{page}-soucis"), &p, facts(page, &odd, &refused, [false, true], &[WEATHER, NOTIFICATIONS, GITHUB]));
         }
         let mut p = Panel { page: WEATHER, focus: Some(Action::City(1)), keys: true, ..Default::default() };
         p.field.set("Saint-Den");
@@ -1256,15 +1438,19 @@ mod tests {
         }
         let none = Settings { hidden: every, ..Default::default() };
         check("disposition-vide", &Panel { page: LAYOUT, ..Default::default() }, Facts { all: &tiles, ..facts(LAYOUT, &none, &ready, [true, true], &[]) });
-        for service in 0..2 {
-            let mut p = Panel { page: AGENDA, wait: Some(service), ..Default::default() };
-            check(&format!("guide-{service}"), &p, facts(AGENDA, &base, &ready, [false; 2], &[]));
+        for service in 0..GUIDES.len() {
+            let page = if source_of(service).is_some() { AI } else { AGENDA };
+            let mut p = Panel { page, wait: Some(service), ..Default::default() };
+            check(&format!("guide-{service}"), &p, facts(page, &base, &ready, [false; 2], &[]));
+            check(&format!("guide-refus-{service}"), &p, facts(page, &base, &ready, [false; 2], &[GITHUB]));
             p.tour = Some(3);
             p.note = Some((true, "Ce n’est pas le bon lien. Reprends celui de l’étape 4.".into()));
-            check(&format!("guide-accueil-{service}"), &p, facts(AGENDA, &base, &ready, [false; 2], &[]));
+            check(&format!("guide-accueil-{service}"), &p, facts(page, &base, &ready, [false; 2], &[GITHUB]));
             // Rien n'est coupé : chaque explication tient sur ses deux lignes.
             let fits = |text: &str, size, max| measure(crate::draw::wrap(text, size, Regular, max).1, size, Regular) <= max;
             assert!(fits(GUIDES[service].blocked, 11.5, WIDE));
+            let buttons: f32 = GUIDES[service].sites.iter().map(|(name, _)| *name).chain(["Annuler"]).map(|name| measure(name, 12.0, Semibold) + 32.0).sum();
+            assert!(buttons <= WIDE && measure(GUIDES[service].title, 16.0, Semibold) <= 300.0);
             for (title, detail, _) in GUIDES[service].steps {
                 assert!(measure(title, 13.0, Semibold) <= TEXT && fits(detail, 11.5, TEXT), "{title}");
             }
@@ -1273,9 +1459,12 @@ mod tests {
         check("page-suite", &p, facts(NOTIFICATIONS, &base, &ready, [true, true], &[]));
         check("page-muettes", &Panel { page: NOTIFICATIONS, hover: Some(Action::App(5)), ..Default::default() }, facts(NOTIFICATIONS, &odd, &ready, [true, true], &[]));
         check("page-sans-applications", &p, Facts { apps: Some(&[]), ..facts(NOTIFICATIONS, &base, &ready, [true, true], &[]) });
-        for page in [GITHUB, CLAUDE] {
-            check(&format!("page-{page}-outil"), &Panel { page, ..Default::default() }, facts(page, &base, &ready, [true, true], &[]));
-        }
+        check("page-github-outil", &Panel { page: GITHUB, ..Default::default() }, facts(GITHUB, &base, &ready, [true, true], &[]));
+        let p = Panel { page: AI, forget: Some(6), keys: true, focus: Some(Action::Forget(6)), hover: Some(Action::Ai(1)), ..Default::default() };
+        let asleep = Settings { asleep: Asleep(std::array::from_fn(|i| i == 6 || i == 2)), ..base.clone() };
+        check("page-ia-oublier", &p, facts(AI, &asleep, &ready, [true, true], &[]));
+        let p = Panel { page: AI, note: Some((false, "Clé d’Anthropic enregistrée.".into())), hover: Some(Action::Ai(3)), ..Default::default() };
+        check("page-ia-note", &p, facts(AI, &asleep, &ready, [true, true], &[]));
         for (name, version) in [("prete", Version::Ready("1.12.0".into())), ("telecharge", Version::Loading("1.12.0".into())), ("echec", Version::Broken("Le téléchargement n’a pas abouti")), ("cherche", Version::Checking)] {
             check(&format!("version-{name}"), &Panel { page: GENERAL, ..Default::default() }, Facts { version: &version, ..facts(GENERAL, &base, &ready, [true, true], &[]) });
         }
@@ -1283,7 +1472,7 @@ mod tests {
         let empty = Settings::default();
         for (name, settings, tools) in [("accueil", &base, true), ("neuf", &empty, false)] {
             for (i, step) in steps(settings).into_iter().enumerate() {
-                let mut p = Panel { startup: true, gh: tools, claude: tools, ..Default::default() };
+                let mut p = Panel { startup: true, gh: tools, ..Default::default() };
                 p.step(i, settings);
                 assert_eq!(p.page, if let Step::Setup(card) = step { card } else { GENERAL });
                 check(&format!("{name}-{i}"), &p, facts(p.page, settings, &Agenda::Missing, [false; 2], &[]));
@@ -1292,7 +1481,7 @@ mod tests {
         let mut p = Panel { keys: true, focus: Some(Action::Show(GITHUB)), hover: Some(Action::Show(WEATHER)), ..Default::default() };
         p.step(1, &odd);
         check("accueil-choix", &p, facts(GENERAL, &odd, &ready, [false; 2], &[]));
-        p.step(5, &odd);
+        p.step(6, &odd);
         check("accueil-fin", &p, facts(GENERAL, &odd, &ready, [false; 2], &[]));
         let mut p = Panel { gh: true, ..Default::default() };
         p.step(2, &base);
@@ -1304,7 +1493,7 @@ mod tests {
     fn clavier() {
         let p = Panel { page: CLOCK, ..Default::default() };
         let s = Settings::default();
-        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], seen: [true; COUNT], screen: (1920.0, 1040.0), agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], seen: [true; COUNT], screen: (1920.0, 1040.0), agenda: &Agenda::Missing, linked: [false; 2], ais: &Default::default(), login: None, failed: [false; COUNT] };
         let zones = view(&p, &facts).1;
         let mut at = None;
         let tour: Vec<_> = (0..6).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();
@@ -1316,12 +1505,12 @@ mod tests {
     #[test]
     fn etapes() {
         let mut s = Settings::default();
-        assert_eq!(steps(&s).len(), 7);
+        assert_eq!(steps(&s).len(), 8);
         (s.hidden[WEATHER], s.hidden[GITHUB], s.hidden[MUSIC]) = (true, true, true);
-        assert_eq!(steps(&s), [Step::Welcome, Step::Modules, Step::Setup(AGENDA), Step::Setup(NOTIFICATIONS), Step::Done]);
+        assert_eq!(steps(&s), [Step::Welcome, Step::Modules, Step::Setup(AGENDA), Step::Setup(NOTIFICATIONS), Step::Setup(AI), Step::Done]);
         let mut p = Panel::default();
         p.step(99, &s);
-        assert_eq!(p.tour, Some(4));
+        assert_eq!(p.tour, Some(5));
     }
 
     #[test]
@@ -1361,7 +1550,7 @@ mod cost {
     fn geste() {
         let (settings, screen) = (Settings::default(), (1920.0, 1032.0));
         let tiles: Vec<Canvas> = (0..COUNT).map(|c| crate::cards::example(c, 872, settings.layout.places[c].wide).shrink(reduction(screen))).collect();
-        let facts = Facts { version: &Version::Current, apps: None, settings: &settings, card: None, all: &tiles, seen: [true; COUNT], screen, agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Current, apps: None, settings: &settings, card: None, all: &tiles, seen: [true; COUNT], screen, agenda: &Agenda::Missing, linked: [false; 2], ais: &Default::default(), login: None, failed: [false; COUNT] };
         let mut p = Panel { page: LAYOUT, ..Default::default() };
         let b = board(screen);
         p.grab(MUSIC, (b.x + b.size.0) as i32 - 20, 80, &settings, screen);
