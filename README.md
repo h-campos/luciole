@@ -17,6 +17,10 @@ Le but premier est de consommer le moins possible : environ 5 Mo de mémoire, un
 
 Les liens d'agenda sont privés. Ils restent sur le PC, dans `%LOCALAPPDATA%\Luciole`, jamais dans ce dépôt.
 
+## Fermer et rouvrir
+
+L'icône de Luciole est près de l'horloge, avec les icônes masquées (`^`) : un clic dessus ouvre son menu, « Quitter Luciole » la ferme. Pour la rouvrir : menu Démarrer, « Luciole ».
+
 ## Compiler et installer
 
 ```powershell
@@ -24,7 +28,7 @@ cargo build --release
 powershell -ExecutionPolicy Bypass -File outils\installer.ps1
 ```
 
-L'installation se fait dans `%LOCALAPPDATA%\Programs\Luciole`, avec démarrage automatique. `installer.ps1 -Desinstaller` retire tout, liens d'agenda compris.
+L'installation se fait dans `%LOCALAPPDATA%\Programs\Luciole`, avec démarrage automatique et un raccourci dans le menu Démarrer. `installer.ps1 -Desinstaller` retire tout, liens d'agenda compris.
 
 Pour compiler sans Visual Studio, utiliser la version `stable-x86_64-pc-windows-gnullvm` de Rust et ajouter ceci à `~/.cargo/config.toml` :
 

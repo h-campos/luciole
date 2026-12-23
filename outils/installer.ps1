@@ -7,13 +7,14 @@ $programme = "$env:LOCALAPPDATA\Programs\Luciole"
 $exe = "$programme\Luciole.exe"
 $donnees = "$env:LOCALAPPDATA\Luciole"
 $demarrage = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$raccourci = "$([Environment]::GetFolderPath('Programs'))\Luciole.lnk"
 $projet = Split-Path $PSScriptRoot
 
 & "$PSScriptRoot\stop.ps1"
 
 if ($Desinstaller) {
     Remove-ItemProperty $demarrage -Name 'Luciole' -ErrorAction SilentlyContinue
-    foreach ($dossier in $programme, $donnees) { if (Test-Path $dossier) { Remove-Item $dossier -Recurse -Force } }
+    foreach ($reste in $programme, $donnees, $raccourci) { if (Test-Path $reste) { Remove-Item $reste -Recurse -Force } }
     'Luciole est désinstallée.'
     return
 }
@@ -32,6 +33,10 @@ for ($essai = 1; ; $essai++) {
     try { Copy-Item $source $exe -Force; break } catch { if ($essai -ge 10) { throw }; Start-Sleep -Milliseconds 300 }
 }
 Set-ItemProperty $demarrage -Name 'Luciole' -Value "`"$exe`""
+# Dans le menu Démarrer, pour la relancer après l'avoir quittée.
+$lien = (New-Object -ComObject WScript.Shell).CreateShortcut($raccourci)
+$lien.TargetPath = $exe
+$lien.Save()
 if ($ancienProgramme) { Remove-Item $ancienProgramme -Recurse -Force }
 
 # Par l'Explorateur, comme au démarrage de Windows : le programme ne dépend pas de cette fenêtre.

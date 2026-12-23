@@ -28,7 +28,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -59,6 +59,7 @@ const TICK_MINUTE: usize = 1;
 const TICK_SECOND: usize = 2;
 const TICK_WATCH: usize = 3;
 const WM_NEWS: u32 = WM_APP + 1;
+const WM_TRAY: u32 = WM_APP + 2;
 const CLASS: PCWSTR = w!("Luciole-carte");
 const HUB: PCWSTR = w!("Luciole-hub");
 
@@ -95,6 +96,8 @@ struct App {
     /// Journal de la base des notifications de Windows, et son dernier état connu.
     journal: PathBuf,
     journal_state: Option<(u64, SystemTime)>,
+    /// L'icône près de l'horloge est en place.
+    tray: bool,
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
@@ -136,6 +139,7 @@ fn main() -> Result<()> {
             percents: (None, None),
             journal: feeds::journal(),
             journal_state: None,
+            tray: show_tray(hub),
         };
         app.show_all();
         SetCoalescableTimer(Some(hub), TICK_WATCH, 2000, None, 1000);
@@ -145,8 +149,49 @@ fn main() -> Result<()> {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);
         }
+        _ = Shell_NotifyIconW(NIM_DELETE, &tray_icon(hub));
     }
     Ok(())
+}
+
+fn tray_icon(hub: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hub, uID: 1, ..Default::default() }
+}
+
+/// Pose l'icône près de l'horloge. Faux si la barre des tâches n'est pas encore prête : on réessaie à la minute suivante.
+fn show_tray(hub: HWND) -> bool {
+    unsafe {
+        let mut icon = tray_icon(hub);
+        icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        icon.uCallbackMessage = WM_TRAY;
+        icon.szTip[..7].copy_from_slice(w!("Luciole").as_wide());
+        icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        let size = GetSystemMetrics(SM_CXSMICON);
+        if let Ok(image) = GetModuleHandleW(None).and_then(|exe| LoadImageW(Some(exe.into()), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_SHARED)) {
+            icon.hIcon = HICON(image.0);
+        }
+        // Windows répond parfois « échec » pour une icône pourtant posée : la modification le confirme.
+        (Shell_NotifyIconW(NIM_ADD, &icon).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &icon).as_bool()) && Shell_NotifyIconW(NIM_SETVERSION, &icon).as_bool()
+    }
+}
+
+/// Le menu de Luciole, le même sur les cartes et sur l'icône près de l'horloge.
+fn show_menu(owner: HWND, at: POINT, align: TRACK_POPUP_MENU_FLAGS) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let link = copied_link(owner);
+        if link.is_some() {
+            _ = AppendMenuW(menu, MF_STRING, 2, w!("Utiliser le lien d’agenda copié"));
+        }
+        _ = AppendMenuW(menu, MF_STRING, 1, w!("Quitter Luciole"));
+        _ = SetForegroundWindow(owner); // sans quoi le menu ne se ferme pas au clic ailleurs
+        match (TrackPopupMenu(menu, TPM_RETURNCMD | align, at.x, at.y, None, owner, None).0, link) {
+            (1, _) => PostQuitMessage(0),
+            (2, Some(link)) => with_app(|a| a.use_link(link)),
+            _ => {}
+        }
+        _ = DestroyMenu(menu);
+    }
 }
 
 /// Demande à Windows de traiter ce processus comme du travail de fond : cœurs économes et mémoire non prioritaire.
@@ -269,6 +314,9 @@ impl App {
     /// Changement de minute : l'heure, le compte à rebours de l'agenda et, plus rarement, la remise à zéro de Claude.
     fn minute(&mut self) {
         self.show_clock();
+        if !self.tray {
+            self.tray = show_tray(self.hub);
+        }
         if self.track.as_ref().is_some_and(|t| !t.playing) {
             self.update_music();
         }
@@ -466,14 +514,19 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let news = std::mem::take(&mut *INBOX.lock().unwrap());
             news.into_iter().for_each(|n| a.receive(n));
         }),
+        // Clic droit, clic gauche ou clavier (Entrée, Espace) sur l'icône près de l'horloge.
+        WM_TRAY if [WM_CONTEXTMENU, NIN_SELECT, NIN_SELECT | 1].contains(&(lp.0 as u32 & 0xffff)) => {
+            show_menu(hwnd, POINT { x: wp.0 as i16 as i32, y: (wp.0 >> 16) as i16 as i32 }, TPM_BOTTOMALIGN)
+        }
         WM_POWERBROADCAST if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC => with_app(|a| {
             a.show_all();
             _ = a.feeds.send(Ask::Everything);
         }),
         WM_TIMECHANGE | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => with_app(|a| a.show_all()),
         WM_CLOSE | WM_DESTROY => unsafe { PostQuitMessage(0) },
-        // L'Explorateur a redémarré et a emporté les cartes avec lui.
+        // L'Explorateur a redémarré et a emporté l'icône et les cartes avec lui.
         _ if msg == TASKBAR.with(|t| *t) => with_app(|a| {
+            a.tray = show_tray(hwnd);
             for card in a.cards {
                 unsafe { _ = DestroyWindow(card) };
             }
@@ -513,23 +566,11 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 unsafe { _ = ReleaseCapture() };
             }
         }
-        WM_RBUTTONUP => unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return LRESULT(0) };
-            let link = copied_link(hwnd);
-            if link.is_some() {
-                _ = AppendMenuW(menu, MF_STRING, 2, w!("Utiliser le lien d’agenda copié"));
-            }
-            _ = AppendMenuW(menu, MF_STRING, 1, w!("Quitter Luciole"));
+        WM_RBUTTONUP => {
             let mut at = POINT::default();
-            _ = GetCursorPos(&mut at);
-            _ = SetForegroundWindow(hwnd); // sans quoi le menu ne se ferme pas au clic ailleurs
-            match (TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN, at.x, at.y, None, hwnd, None).0, link) {
-                (1, _) => PostQuitMessage(0),
-                (2, Some(link)) => with_app(|a| a.use_link(link)),
-                _ => {}
-            }
-            _ = DestroyMenu(menu);
-        },
+            unsafe { _ = GetCursorPos(&mut at) };
+            show_menu(hwnd, at, TPM_RIGHTALIGN);
+        }
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
