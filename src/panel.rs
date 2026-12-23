@@ -22,9 +22,9 @@ const PITCH: f32 = 40.0;
 /// Rang de cette étape.
 pub const MODULES: usize = 1;
 /// Les pages de l'application, dans l'ordre du menu, après celles des modules.
-pub const GENERAL: usize = COUNT;
-pub const LAYOUT: usize = COUNT + 1;
-const PAGES: [&str; 2] = ["Général", "Disposition"];
+pub const LAYOUT: usize = COUNT;
+pub const GENERAL: usize = COUNT + 1;
+const PAGES: [&str; 2] = ["Disposition", "Général"];
 pub const LAST: usize = COUNT + PAGES.len() - 1;
 pub const SERVICES: [&str; 2] = ["Google", "Outlook"];
 
@@ -958,11 +958,14 @@ fn rail(s: &mut Sheet, facts: &Facts) {
         };
         entry(s, TOP + card as f32 * 34.0, name, Some(dot), s.panel.page == card, Action::Page(card));
     }
-    for (i, name) in PAGES.iter().enumerate() {
-        entry(s, below + i as f32 * 34.0, name, None, s.panel.page == COUNT + i, Action::Page(COUNT + i));
-    }
+    // Une nouvelle version s'installe depuis « Général » : son point orange y mène.
     let update = matches!(facts.version, Version::Ready(_));
-    s.c.text(VERSION, 154.0, below + 20.5, 11.0, Regular, if update { HOT } else { DIM }, 1.0, 60.0);
+    for (i, name) in PAGES.iter().enumerate() {
+        let page = COUNT + i;
+        entry(s, below + i as f32 * 34.0, name, (update && page == GENERAL).then_some((2.6, HOT)), s.panel.page == page, Action::Page(page));
+    }
+    let bottom = s.c.ph as f32 / crate::draw::scale() - 20.0;
+    s.c.text(&format!("Version {VERSION}"), 25.0, bottom, 11.0, Regular, if update { HOT } else { 0x77777f }, 0.0, 130.0);
 }
 
 /// Aperçu : la vraie carte sur un bout de bureau, estompée si elle est cachée.

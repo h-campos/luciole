@@ -32,7 +32,7 @@ Un module désactivé ne coûte rien : ses informations ne sont plus relevées.
 
 L'icône de Luciole est près de l'horloge, parfois rangée derrière la flèche `^`. Un clic dessus ouvre son menu, le même qu'un clic droit sur une carte : les paramètres, et « Quitter Luciole ». Pour la rouvrir, cherche « Luciole » dans le menu Démarrer.
 
-**Mises à jour.** Luciole regarde toutes les deux heures si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, page « Général ».
+**Mises à jour.** Luciole regarde toutes les deux heures si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, en bas du menu, et la mise à jour se lance depuis la page « Général ».
 
 **Disposition.** Dans les paramètres, la page « Disposition » montre ton écran en réduction : fais glisser les cartes où tu veux, et choisis le coin de l'écran. Pour qu'une carte prenne une ou deux colonnes, passe la souris dessus, ou ouvre la page de son module. Au clavier, `Tab` choisit une carte et les flèches la déplacent.
 
