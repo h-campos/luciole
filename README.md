@@ -34,7 +34,7 @@ L'icône de Luciole est près de l'horloge, parfois rangée derrière la flèche
 
 **Mises à jour.** Luciole regarde toutes les deux heures si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, page « Général ».
 
-**Disposition.** Dans les paramètres, la page « Disposition » montre ton écran en réduction : fais glisser les cartes où tu veux, donne à chacune une ou deux colonnes, et choisis le coin de l'écran. Au clavier, `Tab` choisit une carte et les flèches la déplacent.
+**Disposition.** Dans les paramètres, la page « Disposition » montre ton écran en réduction : fais glisser les cartes où tu veux, et choisis le coin de l'écran. Pour qu'une carte prenne une ou deux colonnes, passe la souris dessus, ou ouvre la page de son module. Au clavier, `Tab` choisit une carte et les flèches la déplacent.
 
 **Relier un agenda.** Dans les paramètres de Luciole, page « Agenda », clique sur « Relier » : un guide montre les étapes, et le lien est pris dès que tu le copies. La carte apparaît sur le bureau une fois l'agenda relié.
 

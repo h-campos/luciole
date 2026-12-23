@@ -12,8 +12,6 @@ use crate::{AGENDA, CLAUDE, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER}
 
 /// Les paramètres sont en largeur, avec un menu ; la présentation est en hauteur, une étape à la fois.
 const SETTINGS: (i32, i32) = (600, 488);
-/// La disposition montre tout l'écran : la fenêtre s'élargit, le menu reste où il est.
-const SPREAD: (i32, i32) = (860, 488);
 const TOUR: (i32, i32) = (440, 560);
 /// Le choix des modules est plus large : toutes les cartes y sont, à leur vraie taille.
 const WALL: (i32, i32) = (860, 560);
@@ -53,8 +51,8 @@ pub enum Action {
     Link(usize),
     /// Une carte de la disposition : se glisse, ou se choisit d'un clic.
     Tile(usize),
-    /// Une ou deux colonnes pour la carte choisie.
-    Wide(bool),
+    /// Une ou deux colonnes pour une carte.
+    Wide(usize, bool),
     /// Coin de l'écran : à gauche, en bas.
     Corner(bool, bool),
     /// Remet la disposition d'origine.
@@ -111,9 +109,10 @@ pub struct Zone {
     h: f32,
 }
 
+/// La dernière zone dessinée est au-dessus des autres.
 pub fn hit(zones: &[Zone], x: i32, y: i32) -> Option<Action> {
     let (x, y) = (x as f32, y as f32);
-    zones.iter().find(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h).map(|z| z.action)
+    zones.iter().rev().find(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h).map(|z| z.action)
 }
 
 /// Zone suivante au clavier. La liste des pages ne compte que pour un arrêt, les flèches font le reste.
@@ -221,10 +220,15 @@ struct Board {
     k: f32,
 }
 
+/// La fenêtre prend jusqu'aux deux tiers de l'écran, pour des cartes à peu près à moitié de leur taille.
 fn board((w, h): (f32, f32)) -> Board {
-    let k = (636.0 / w).min(344.0 / h);
-    Board { x: (200.0 + (636.0 - w * k) / 2.0).round(), y: 56.0, size: (w * k, h * k), k }
+    let k = (((w * 2.0 / 3.0).max(860.0) - 224.0) / w).min(((h * 0.72).max(488.0) - 126.0) / h).min(0.55);
+    let size = (w * k, h * k);
+    Board { x: (200.0 + (size.0.max(NARROW) - size.0) / 2.0).round(), y: 56.0, size, k }
 }
+
+/// Largeur du contenu de la disposition sur un tout petit écran.
+const NARROW: f32 = 500.0;
 
 /// Échelle des cartes dans la disposition, pour un écran de cette taille.
 pub fn reduction(screen: (f32, f32)) -> f32 {
@@ -473,11 +477,11 @@ impl Sheet<'_> {
         }
         let color = if on { ON } else { DIM };
         self.c.logo(&app.logo, x as i32 + 11, y as i32 + 9, color);
-        self.c.text(&app.name, x + 36.0, y + if app.blocked { 15.0 } else { 21.5 }, 12.5, Regular, color, 0.0, w - 62.0);
+        self.c.text(&app.name, x + 34.0, y + if app.blocked { 15.0 } else { 21.0 }, 12.0, Regular, color, 0.0, if app.blocked { w - 44.0 } else { w - 68.0 });
         if app.blocked {
-            self.c.text("Coupée dans Windows", x + 36.0, y + 27.5, 10.0, Regular, DIM, 0.0, w - 42.0);
+            self.c.text("Coupée dans Windows", x + 34.0, y + 27.5, 10.0, Regular, DIM, 0.0, w - 42.0);
         } else {
-            self.tick(x + w - 24.0, y + 11.0, on);
+            self.tick(x + w - 23.0, y + 11.5, on);
         }
         self.zone(action, x, y, w, 34.0);
     }
@@ -485,12 +489,30 @@ impl Sheet<'_> {
     /// Coche en points si c'est allumé, sinon un petit plus : de quoi l'ajouter.
     fn tick(&mut self, x: f32, y: f32, on: bool) {
         let (dots, r, color): (&[(i32, i32)], f32, u32) = if on {
-            (&[(0, 2), (1, 3), (2, 4), (3, 3), (4, 2), (5, 1)], 1.7, ON)
+            (&[(0, 2), (1, 3), (2, 4), (3, 3), (4, 2), (5, 1)], 1.5, ON)
         } else {
             (&[(1, 2), (2, 2), (3, 2), (2, 1), (2, 3), (4, 2), (0, 2), (2, 0), (2, 4)], 1.0, 0x77777f)
         };
         for (col, row) in dots {
-            self.c.disc(x + *col as f32 * 2.6, y + *row as f32 * 2.6, r, color);
+            self.c.disc(x + *col as f32 * 2.3, y + *row as f32 * 2.3, r, color);
+        }
+    }
+
+    /// Une ou deux colonnes, sur la carte elle-même ; `x` est le milieu.
+    fn columns(&mut self, x: f32, y: f32, card: usize, wide: bool) {
+        self.c.pill(x - 32.0, y - 1.0, 64.0, 24.0, 8.0, 0x3a3a40);
+        self.c.pill(x - 31.0, y, 62.0, 22.0, 7.0, INK);
+        for two in [false, true] {
+            let (left, action) = (x - 29.0 + if two { 29.0 } else { 0.0 }, Action::Wide(card, two));
+            let (active, hot) = (wide == two, self.hot(action));
+            if active || hot {
+                self.c.pill(left, y + 2.0, 29.0, 18.0, 5.0, if active { ON } else { HOVER });
+            }
+            for i in 0..if two { 2 } else { 1 } {
+                let from = left + if two { 7.0 } else { 11.0 } + i as f32 * 8.0;
+                self.c.pill(from, y + 6.0, 7.0, 10.0, 2.0, if active { INK } else if hot { ON } else { DIM });
+            }
+            self.zone(action, left, y, 29.0, 22.0);
         }
     }
 
@@ -505,7 +527,7 @@ impl Sheet<'_> {
     /// Texte centré de la présentation.
     fn center(&mut self, y: f32, size: f32, strong: bool, text: &str) {
         let (weight, color) = if strong { (Semibold, ON) } else { (Regular, DIM) };
-        let w = size_of(self.panel).0 as f32;
+        let w = self.c.w as f32;
         self.c.text(text, w / 2.0, y, size, weight, color, 0.5, w - 64.0);
     }
 
@@ -529,17 +551,20 @@ fn mark(c: &mut Canvas, x: f32, y: f32, step: f32, r: f32) {
 }
 
 /// Taille de la fenêtre, selon ce qu'elle montre.
-fn size_of(panel: &Panel) -> (i32, i32) {
+fn size_of(panel: &Panel, screen: (f32, f32)) -> (i32, i32) {
     match panel.tour {
         Some(MODULES) => WALL,
         Some(_) => TOUR,
-        None if panel.page == LAYOUT => SPREAD,
+        None if panel.page == LAYOUT => {
+            let (w, h) = board(screen).size;
+            (224 + w.max(NARROW).ceil() as i32, (126 + h.ceil() as i32).max(SETTINGS.1))
+        }
         None => SETTINGS,
     }
 }
 
 pub fn view(panel: &Panel, facts: &Facts) -> (Canvas, Vec<Zone>) {
-    let (w, h) = size_of(panel);
+    let (w, h) = size_of(panel, facts.screen);
     let left = if panel.tour.is_some() { (w as f32 - WIDE) / 2.0 } else { 200.0 };
     let mut s = Sheet { c: Canvas::card(w, h), left, zones: Vec::new(), panel };
     match panel.tour {
@@ -561,7 +586,7 @@ pub fn view(panel: &Panel, facts: &Facts) -> (Canvas, Vec<Zone>) {
 fn page(s: &mut Sheet, facts: &Facts) {
     mark(&mut s.c, 25.0, 26.0, 5.0, 1.7);
     s.c.text("Luciole", 46.0, 36.0, 14.0, Semibold, ON, 0.0, 110.0);
-    for i in 0..(SETTINGS.1 - 48) / 6 {
+    for i in 0..(s.c.ph as f32 / crate::draw::scale() - 48.0) as i32 / 6 {
         s.c.disc(178.0, 27.0 + i as f32 * 6.0, 0.7, 0x3a3a40);
     }
     rail(s, facts);
@@ -579,6 +604,10 @@ fn page(s: &mut Sheet, facts: &Facts) {
     s.c.text(title, s.left, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
 
     if page < COUNT {
+        let wide = facts.settings.layout.places[page].wide;
+        let right = s.right() - 28.0;
+        s.button(right - (measure("2 colonnes", 12.0, Semibold) + 24.0).ceil() - 6.0, 17.0, "1 colonne", !wide, Action::Wide(page, false));
+        s.button(right, 17.0, "2 colonnes", wide, Action::Wide(page, true));
         let detail = match page {
             MUSIC => "Se cache quand rien ne joue, 5 min après une pause",
             AGENDA => "Se cache tant qu’aucun agenda n’est relié",
@@ -616,7 +645,7 @@ fn page(s: &mut Sheet, facts: &Facts) {
     }
 }
 
-/// La disposition : l'écran en réduction, où les cartes se glissent, puis la largeur de l'une et le coin de toutes.
+/// La disposition : l'écran en réduction, où les cartes se glissent et choisissent leur largeur, puis le coin de toutes.
 fn spread(s: &mut Sheet, facts: &Facts) {
     let (panel, settings, b) = (s.panel, facts.settings, board(facts.screen));
     let (grid, shown) = (layout::grid(facts.screen.0, facts.screen.1), shown(settings));
@@ -653,20 +682,17 @@ fn spread(s: &mut Sheet, facts: &Facts) {
             s.c.outline(x - 0.5, y - 0.5, w + 1.0, side + 1.0, 14.0 * b.k, if card == pick { ON } else { DIM });
         }
         s.zone(action, x, y, w, side);
+        // Le choix de la largeur se montre sur la carte survolée, et reste sur la dernière touchée.
+        let near = |a: Option<Action>| matches!(a, Some(Action::Tile(c) | Action::Wide(c, _)) if c == card);
+        if held.is_none() && (card == pick || near(panel.hover) || near(panel.focus)) {
+            s.columns(x + w / 2.0, y + side - 27.0, card, place.wide);
+        }
     }
 
-    // La carte choisie, puis le coin.
-    let (y, right) = (410.0, s.left + 636.0);
+    let (y, right) = (b.y + b.size.1 + 12.0, s.c.w as f32 - 24.0);
     if shown.contains(&true) {
-        s.c.text(NAMES[pick], s.left, y + 18.5, 13.0, Semibold, ON, 0.0, 100.0);
-        let wide = settings.layout.places[pick].wide;
-        let mut x = s.left + 100.0;
-        for (title, two) in [("1 colonne", false), ("2 colonnes", true)] {
-            let w = (measure(title, 12.0, Semibold) + 24.0).ceil();
-            s.button(x + w, y, title, wide == two, Action::Wide(two));
-            x += w + 6.0;
-        }
-        s.notes(y + 47.0, &[("Fais glisser une carte pour la déplacer.", false), ("Quand une carte se cache, les autres se rapprochent du coin choisi.", false)]);
+        s.c.text("Fais glisser une carte pour la déplacer.", s.left, y + 18.5, 12.0, Regular, DIM, 0.0, right - s.left - 285.0);
+        s.c.text("Passe la souris dessus pour choisir une ou deux colonnes.", s.left, y + 40.0, 12.0, Regular, DIM, 0.0, right - s.left);
     } else {
         s.notes(y + 18.5, &[("Aucun module n’est allumé.", false)]);
     }
@@ -684,7 +710,7 @@ fn spread(s: &mut Sheet, facts: &Facts) {
         s.zone(action, x - 2.0, y - 2.0, 42.0, 32.0);
     }
     if settings.layout != Layout::default() {
-        s.button(right, y + 36.0, "Disposition d’origine", false, Action::Reset);
+        s.button(right - 28.0, 17.0, "Disposition d’origine", false, Action::Reset);
     }
 
     if let Some((drag, image)) = held.and_then(|d| Some((d, facts.all.get(d.card)?))) {
@@ -1147,16 +1173,19 @@ mod tests {
         };
         let check = |name: &str, panel: &Panel, facts: Facts| {
             let (image, zones) = view(panel, &facts);
+            let size = size_of(panel, facts.screen);
             cards::tests::save(name, &image);
             for (i, a) in zones.iter().enumerate() {
-                assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= size_of(panel).0 as f32 && a.y + a.h <= size_of(panel).1 as f32, "{name} : {:?} dépasse", a.action);
+                assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= size.0 as f32 && a.y + a.h <= size.1 as f32, "{name} : {:?} dépasse", a.action);
                 assert_eq!(hit(&zones, (a.x + a.w / 2.0) as i32, (a.y + a.h / 2.0) as i32), Some(a.action), "{name} : zone recouverte");
-                assert!(zones[..i].iter().all(|b| a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y), "{name} : {:?} chevauche", a.action);
+                // Seul le choix de la largeur se pose sur une carte.
+                let over = |b: &Zone| matches!((a.action, b.action), (Action::Wide(c, _), Action::Tile(d)) if c == d);
+                assert!(zones[..i].iter().all(|b| over(b) || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y), "{name} : {:?} chevauche", a.action);
             }
         };
         let version = Version::Current;
         let some_app = |name: &str, blocked| App { name: name.into(), logo: crate::draw::Logo::of(name), blocked };
-        let apps: Vec<App> = ["Slack", "Outlook", "WhatsApp", "mail.google.com", "Teams", "Visual Studio Code", "Outil Capture d’écran", "Spotify", "NordVPN", "Discord"].iter().map(|n| some_app(n, *n == "Discord")).collect();
+        let apps: Vec<App> = ["Slack", "PowerToys (Preview)", "WhatsApp", "mail.google.com", "Teams", "Visual Studio Code", "Outil Capture d’écran", "Spotify", "NordVPN", "Discord"].iter().map(|n| some_app(n, *n == "Discord")).collect();
         let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872, Layout::default().places[card].wide)).collect();
         let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, seen: [true; COUNT], screen: (1920.0, 1040.0), agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
         for page in (0..=GENERAL).filter(|p| *p != LAYOUT) {
@@ -1203,13 +1232,13 @@ mod tests {
         p.grab(MUSIC, x, y, &base, wide);
         p.pull(x + 3, y);
         assert_eq!(p.dropped(&base, wide), base.layout, "un clic qui tremble ne déplace rien");
-        p.pull(x - 160, y + 122);
+        p.pull(x - (3.0 * 162.0 * b.k) as i32, y + (2.2 * 162.0 * b.k) as i32);
         let moved = p.dropped(&base, wide);
         assert_eq!((moved.places[MUSIC].col, moved.places[MUSIC].row), (3, 2));
         check("disposition-geste", &p, Facts { all: &tiles, ..facts(LAYOUT, &base, &ready, [true, true], &[]) });
         let grid = layout::grid(wide.0, wide.1);
         let other = Settings { layout: [(CLOCK, true), (WEATHER, true), (MUSIC, false), (GITHUB, true), (NOTIFICATIONS, false)].into_iter().fold(base.layout.corner(every, grid, true, true), |l, (card, two)| l.resize(every, grid, card, two)), ..base.clone() };
-        for (name, screen) in [("bas", wide), ("portable", (1366.0, 728.0)), ("ultra-large", (3440.0, 1392.0)), ("debout", (1080.0, 1872.0))] {
+        for (name, screen) in [("bas", wide), ("portable", (1366.0, 728.0)), ("ultra-large", (3440.0, 1392.0)), ("debout", (1080.0, 1872.0)), ("minuscule", (853.0, 440.0))] {
             check(&format!("disposition-{name}"), &Panel { page: LAYOUT, pick: CLOCK, ..Default::default() }, Facts { all: &small(&other, screen), screen, ..facts(LAYOUT, &other, &ready, [true, true], &[]) });
         }
         let none = Settings { hidden: every, ..Default::default() };
@@ -1265,8 +1294,8 @@ mod tests {
         let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], seen: [true; COUNT], screen: (1920.0, 1040.0), agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
         let zones = view(&p, &facts).1;
         let mut at = None;
-        let tour: Vec<_> = (0..4).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();
-        assert_eq!(tour, [Action::Page(CLOCK), Action::Show(CLOCK), Action::Close, Action::Page(CLOCK)]);
+        let tour: Vec<_> = (0..6).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();
+        assert_eq!(tour, [Action::Page(CLOCK), Action::Wide(CLOCK, false), Action::Wide(CLOCK, true), Action::Show(CLOCK), Action::Close, Action::Page(CLOCK)]);
         assert_eq!(next(&zones, CLOCK, Some(Action::Page(CLOCK)), true), Some(Action::Close));
         assert_eq!(next(&zones, CLOCK, Some(Action::City(2)), false), Some(Action::Page(CLOCK)));
     }
@@ -1321,7 +1350,9 @@ mod cost {
         let tiles: Vec<Canvas> = (0..COUNT).map(|c| crate::cards::example(c, 872, settings.layout.places[c].wide).shrink(reduction(screen))).collect();
         let facts = Facts { version: &Version::Current, apps: None, settings: &settings, card: None, all: &tiles, seen: [true; COUNT], screen, agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
         let mut p = Panel { page: LAYOUT, ..Default::default() };
-        p.grab(MUSIC, 760, 70, &settings, screen);
+        let b = board(screen);
+        p.grab(MUSIC, (b.x + b.size.0) as i32 - 20, 80, &settings, screen);
+        assert!(p.drag.is_some());
         let start = std::time::Instant::now();
         for i in 0..100 {
             p.pull(700 - i, 100 + i);

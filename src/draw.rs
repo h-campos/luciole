@@ -102,18 +102,15 @@ impl Canvas {
         let scale = scale();
         let (pw, ph) = ((w as f32 * scale).round() as i32, (h as f32 * scale).round() as i32);
         let mut px = vec![0xff00_0000 | CARD; (pw * ph) as usize];
-        for (i, p) in px.iter_mut().enumerate() {
-            let (x, y) = ((i as i32 % pw) as f32 + 0.5, (i as i32 / pw) as f32 + 0.5);
+        let edge = (RADIUS * scale).ceil() as i32;
+        for row in 0..ph {
             // Loin des bords, le fond est déjà le bon.
-            if x.min(pw as f32 - x).min(y).min(ph as f32 - y) > RADIUS * scale {
-                continue;
-            }
-            *p = 0;
-            let d = rounded(x, y, 0.0, 0.0, pw as f32, ph as f32, RADIUS * scale);
-            let alpha = (0.5 - d).clamp(0.0, 1.0);
-            if alpha > 0.0 {
+            let full = if (edge..ph - edge).contains(&row) && pw > edge * 2 { edge..pw - edge } else { pw..pw };
+            for col in (0..full.start).chain(full.end..pw) {
+                let d = rounded(col as f32 + 0.5, row as f32 + 0.5, 0.0, 0.0, pw as f32, ph as f32, RADIUS * scale);
+                let alpha = (0.5 - d).clamp(0.0, 1.0);
                 let c = mix(CARD, EDGE, (d + 1.5).clamp(0.0, 1.0));
-                *p = mix(0, c, alpha) | ((alpha * 255.0 + 0.5) as u32) << 24;
+                px[(row * pw + col) as usize] = if alpha > 0.0 { mix(0, c, alpha) | ((alpha * 255.0 + 0.5) as u32) << 24 } else { 0 };
             }
         }
         Self { w, scale, pw, ph, px }
@@ -165,10 +162,9 @@ impl Canvas {
                 let line = (py * self.pw) as usize;
                 self.px[line + full.start as usize..line + full.end as usize].iter_mut().for_each(|p| *p = *p & 0xff00_0000 | color);
             }
-            for px in (x * k).floor() as i32..((x + w) * k).ceil() as i32 {
-                if skip && full.contains(&px) {
-                    continue;
-                }
+            let (from, to) = ((x * k).floor() as i32, ((x + w) * k).ceil() as i32);
+            let (left, right) = if skip { (full.start, full.end) } else { (to, to) };
+            for px in (from..left).chain(right..to) {
                 let inside = |dx: f32, dy: f32| rounded((px as f32 + dx) / k, (py as f32 + dy) / k, x, y, w, h, r);
                 // Loin du bord, tout le pixel est dedans : inutile de l'échantillonner.
                 let hits = if inside(0.5, 0.5) * k < -1.0 { 16 } else { (0..16).filter(|i| inside((i % 4) as f32 / 4.0 + 0.125, (i / 4) as f32 / 4.0 + 0.125) <= 0.0).count() };

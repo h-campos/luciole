@@ -836,11 +836,10 @@ impl App {
         let mut old = RECT::default();
         unsafe { _ = GetWindowRect(p.window, &mut old) };
         present(p.window, &image);
-        // Les paramètres et la présentation n'ont pas la même taille : le centre reste en place. Entre deux pages de paramètres, c'est le menu.
+        // Toutes les pages n'ont pas la même taille : le centre reste en place, sans sortir de l'écran.
         if (old.right - old.left, old.bottom - old.top) != (image.pw, image.ph) {
             let area = work_area();
-            let menu = p.state.tour.is_none() && old.bottom - old.top == image.ph;
-            let x = if menu { old.left.min(area.right - image.pw).max(area.left) } else { (old.left + old.right - image.pw) / 2 };
+            let x = ((old.left + old.right - image.pw) / 2).min(area.right - image.pw).max(area.left);
             let y = ((old.top + old.bottom - image.ph) / 2).min(area.bottom - image.ph).max(area.top);
             let title = if p.state.tour.is_some() { w!("Bienvenue dans Luciole") } else { w!("Paramètres de Luciole") };
             unsafe {
@@ -932,10 +931,11 @@ impl App {
                 None => (p.wait, p.note) = (Some(service), None),
             },
             Action::Tile(card) => p.pick = card,
-            Action::Wide(wide) => {
+            Action::Wide(card, wide) => {
                 let (size, shown) = (screen(), panel::shown(&self.settings));
                 let grid = layout::grid(size.0, size.1);
-                let (card, now) = (p.picked(&self.settings), &self.settings.layout);
+                let now = &self.settings.layout;
+                p.pick = card;
                 if now.places[card].wide != wide {
                     // Revenir aussitôt en arrière remet aussi les autres cartes où elles étaient.
                     let new = match p.undo.take() {

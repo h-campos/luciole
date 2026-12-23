@@ -178,7 +178,12 @@ impl Layout {
     /// Donne une ou deux colonnes à une carte. Élargie, elle s'aligne sur un bloc de deux.
     pub fn resize(&self, shown: Shown, grid: Grid, card: usize, wide: bool) -> Self {
         let now = self.arrange(shown, grid);
-        let Some(from) = now[card] else { return self.clone() };
+        let Some(from) = now[card] else {
+            // Éteinte, elle ne gêne personne : la place se trouvera quand on la rallumera.
+            let mut new = self.clone();
+            new.places[card].wide = wide;
+            return new;
+        };
         let col = if wide { (from.col - from.col % 2).min(grid.0 - 2).max(0) } else { from.col };
         self.keep(push(&now, card, Place { col, wide, ..from }), grid)
     }

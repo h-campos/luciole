@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 1.7.0
+
+- **Disposition plus grande** : la fenêtre s’agrandit avec ton écran, et les cartes y sont presque deux fois plus grandes.
+- **Une ou deux colonnes, sur chaque carte** : passe la souris sur une carte de la disposition pour choisir sa largeur. Le même choix est en haut de la page de chaque module.
+- **Notifications** : le nom des applications ne touche plus la coche.
+
 ## 1.6.0
 
 - **Disposition** : une nouvelle page des paramètres montre ton écran en réduction. Fais glisser les cartes pour les mettre dans l’ordre et à l’endroit que tu veux, et choisis le coin de l’écran où vit Luciole.
