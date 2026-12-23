@@ -549,6 +549,7 @@ impl App {
                 }
                 self.draw_panel();
             }
+            News::Update(_) if matches!(self.version, Version::Loading(_)) => {} // une installation est déjà en route
             News::Update(found) => {
                 self.version = found.as_ref().map_or(Version::Current, |u| Version::Ready(u.version.clone()));
                 if let Some(u) = found.as_ref().filter(|u| u.version != self.settings.announced) {

@@ -58,7 +58,7 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
     let now = Instant::now();
     let task = |card, run, every: u64, wait| Task { card, run, every: every * 60, due: now + Duration::from_secs(wait), failures: 0 };
     // Les deux derniers lancent un autre programme : ils laissent d'abord Windows finir de démarrer.
-    let mut tasks = [task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(CLAUDE, claude(), 15, 10), task(GENERAL, Box::new(|_| read_update()), 24 * 60, 60)];
+    let mut tasks = [task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(CLAUDE, claude(), 15, 10), task(GENERAL, Box::new(|_| read_update()), 2 * 60, 60)];
     // Une carte cachée ou sans ville ne coûte rien : son relevé attend.
     let off = |s: &Settings, card: usize| s.hidden.get(card) == Some(&true) || card == WEATHER && s.city.is_none();
     let listen = || UserNotificationListener::Current().ok().filter(|l| l.RequestAccessAsync().and_then(|op| op.join()).is_ok_and(|a| a == Access::Allowed));

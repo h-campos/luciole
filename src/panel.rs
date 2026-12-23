@@ -428,7 +428,7 @@ fn setup(s: &mut Sheet, facts: &Facts, card: usize, y: f32) {
 fn version(s: &mut Sheet, facts: &Facts, y: f32) {
     let ready = |v: &str| format!("La version {v} est disponible");
     let (detail, color) = match facts.version {
-        Version::Unknown => ("Luciole cherche une mise à jour chaque jour".into(), DIM),
+        Version::Unknown => ("Recherche automatique toutes les 2 heures".into(), DIM),
         Version::Checking => ("Recherche…".into(), DIM),
         Version::Current => ("C’est la dernière version".into(), DIM),
         Version::Ready(v) => (ready(v), HOT),

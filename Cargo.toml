@@ -1,7 +1,8 @@
 [package]
 name = "luciole"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 ab_glyph = { version = "0.2", default-features = false, features = ["std"] }

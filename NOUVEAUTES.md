@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 1.1.1
+
+- **Mises à jour plus rapides** : Luciole cherche une nouvelle version toutes les deux heures, au lieu d'une fois par jour.
+- **Licence MIT** : le code peut être réutilisé librement.
+
 ## 1.1.0
 
 Première version à télécharger.

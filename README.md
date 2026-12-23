@@ -32,7 +32,7 @@ Un module désactivé ne coûte rien : ses informations ne sont plus relevées.
 
 L'icône de Luciole est près de l'horloge, parfois rangée derrière la flèche `^`. Un clic dessus ouvre son menu, le même qu'un clic droit sur une carte : les paramètres, et « Quitter Luciole ». Pour la rouvrir, cherche « Luciole » dans le menu Démarrer.
 
-**Mises à jour.** Luciole regarde une fois par jour si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, page « Général ».
+**Mises à jour.** Luciole regarde toutes les deux heures si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, page « Général ».
 
 **Désinstaller.** Paramètres de Windows, « Applications installées », « Luciole ». Tout est retiré, réglages et liens d'agenda compris.
 
@@ -62,6 +62,8 @@ Pour compiler sans Visual Studio, prends la version `stable-x86_64-pc-windows-gn
 
 **Outils.** `outils/mesure.py` mesure la mémoire et le processeur utilisés, `outils/icone.py` refait l'icône, `outils/toast.ps1` envoie des notifications d'essai.
 
-**Publier une version.** Change le numéro dans `Cargo.toml`, ajoute la section correspondante dans `NOUVEAUTES.md`, puis envoie sur `main`. GitHub teste, compile et publie `Luciole.exe`. Les Luciole déjà installées le proposent dans la journée.
+**Publier une version.** Change le numéro dans `Cargo.toml`, ajoute la section correspondante dans `NOUVEAUTES.md`, puis envoie sur `main`. GitHub teste, compile et publie `Luciole.exe`. Les Luciole déjà installées le proposent dans les deux heures.
 
-La police Geist est fournie sous licence OFL (`assets/geist-OFL.txt`).
+## Licence
+
+Le code est sous [licence MIT](LICENSE). La police Geist est fournie sous licence OFL (`assets/geist-OFL.txt`). Les logos et les noms des autres applications appartiennent à leurs propriétaires.
