@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 1.5.0
+
+- **Guide des agendas** : « Relier » montre maintenant, étape par étape et avec des dessins, où copier le lien de ton agenda Google ou Outlook. Luciole prévient si ce n’est pas le bon lien.
+- **Carte Agenda** : elle reste cachée tant qu’aucun agenda n’est relié.
+
 ## 1.4.1
 
 - **Carte Agenda** : un clic sur un rendez-vous ouvre l’agenda d’où il vient, Google ou Outlook.

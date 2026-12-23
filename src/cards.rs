@@ -280,7 +280,7 @@ pub fn agenda(state: &Agenda, now: i64) -> Canvas {
     }
 
     let message = match state {
-        Agenda::Missing => Some(("Relie ton agenda", "Clique ici pour commencer")),
+        Agenda::Missing => Some(("Aucun agenda relié", "à relier dans les paramètres")),
         Agenda::Waiting => Some(("Agenda", "en attente du réseau")),
         Agenda::Ready(..) => None,
     };

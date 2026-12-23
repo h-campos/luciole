@@ -34,6 +34,13 @@ L'icône de Luciole est près de l'horloge, parfois rangée derrière la flèche
 
 **Mises à jour.** Luciole regarde toutes les deux heures si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, page « Général ».
 
+**Relier un agenda.** Dans les paramètres de Luciole, page « Agenda », clique sur « Relier » : un guide montre les étapes, et le lien est pris dès que tu le copies. La carte apparaît sur le bureau une fois l'agenda relié.
+
+- Google : [paramètres de Google Agenda](https://calendar.google.com/calendar/r/settings), ton agenda sous « Paramètres de mes agendas », « Intégrer l'agenda », puis « Adresse secrète au format iCal ».
+- Outlook : [pro](https://outlook.office.com/calendar/) ou [perso](https://outlook.live.com/calendar/), la roue dentée, « Calendriers partagés », « Publier un calendrier » avec tous les détails, puis le lien ICS.
+
+Ce lien donne accès à ton agenda : ne le partage pas. Avec un compte professionnel ou scolaire, l'administrateur peut l'avoir bloqué.
+
 **Désinstaller.** Paramètres de Windows, « Applications installées », « Luciole ». Tout est retiré, réglages et liens d'agenda compris.
 
 ## Tes informations
@@ -45,7 +52,7 @@ Il n'y a ni compte, ni publicité, ni mesure d'audience. Tes réglages et tes li
 - GitHub, pour tes contributions et pour les mises à jour ;
 - Claude, à travers Claude Code, pour ton usage.
 
-Le presse-papiers n'est lu que pour y trouver un lien d'agenda : quand tu demandes à relier un agenda par un lien, et jusqu'à ce que ce lien arrive. Le contenu des notifications n'est jamais enregistré ; Luciole retient seulement le nom des applications et des sites.
+Le presse-papiers n'est lu que pour y trouver un lien d'agenda : quand tu cliques sur « Relier » et jusqu'à ce que le lien arrive. Le contenu des notifications n'est jamais enregistré ; Luciole retient seulement le nom des applications et des sites.
 
 ## Pour les développeurs
 
@@ -59,8 +66,6 @@ target\release\luciole.exe --ici
 `--ici` lance le programme sans l'installer. Sans cette option, il s'installe dans `%LOCALAPPDATA%\Programs\Luciole`. `--silencieux` installe sans ouvrir de fenêtre, et `--desinstaller` retire tout.
 
 Pour compiler sans Visual Studio, prends la version `stable-x86_64-pc-windows-gnullvm` de Rust. Les réglages nécessaires sont déjà dans `.cargo/config.toml`.
-
-**Connexion aux agendas.** Le bouton « Se connecter » apparaît seulement si la compilation reçoit les identifiants d'une application déclarée chez Google (type « application de bureau », portée `calendar.events.owned.readonly`) et chez Microsoft (application mobile et de bureau, adresse de retour `http://localhost`, permission `Calendars.Read`) : `LUCIOLE_GOOGLE_CLIENT`, `LUCIOLE_GOOGLE_SECRET` et `LUCIOLE_MICROSOFT_CLIENT`. Sans eux, les agendas se relient par un lien. Tout est dans `src/account.rs`.
 
 **Tests.** `cargo test` lance les tests courants. Ceux marqués `ignore` utilisent le réseau ou le vrai bureau et se lancent un par un. Attention à `lien` : il remplace les liens d'agenda enregistrés.
 

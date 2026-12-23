@@ -1,7 +1,7 @@
 //! Requête HTTPS minimale avec le client de Windows : ni bibliothèque TLS embarquée, ni connexion gardée ouverte.
 
 use windows::Win32::Networking::WinHttp::*;
-use windows::core::{Error, HSTRING, PCWSTR, Result};
+use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 /// Gzip seul : avec « deflate » en plus, la lecture de certains serveurs échoue (E_ABORT).
 const DECOMPRESS_GZIP: u32 = 1;
@@ -30,28 +30,14 @@ fn final_code(request: &Handle) -> Option<u32> {
 }
 
 /// Télécharge `https://{host}{path}` et passe le corps à `sink` au fil de l'eau. Renvoie le code HTTP.
-pub fn get(host: &str, path: &str, sink: impl FnMut(&[u8])) -> Result<u32> {
-    request("GET", host, path, "", &[], sink)
-}
-
-/// Même chose avec des en-têtes, terminés chacun par un retour à la ligne, et un corps à envoyer.
-pub fn request(verb: &str, host: &str, path: &str, headers: &str, body: &[u8], mut sink: impl FnMut(&[u8])) -> Result<u32> {
-    // Les tests parlent à un faux service sur ce PC ; tout le reste passe en HTTPS.
-    let local = if cfg!(test) { host.strip_prefix("127.0.0.1:").and_then(|p| p.parse().ok()) } else { None };
-    let (host, port, secure) = local.map_or((host, 443, WINHTTP_FLAG_SECURE), |port| ("127.0.0.1", port, WINHTTP_OPEN_REQUEST_FLAGS(0)));
+pub fn get(host: &str, path: &str, mut sink: impl FnMut(&[u8])) -> Result<u32> {
     unsafe {
         let session = Handle::new(WinHttpOpen(&HSTRING::from(concat!("Luciole/", env!("CARGO_PKG_VERSION"))), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 20_000)?;
         _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_DECOMPRESSION, Some(&DECOMPRESS_GZIP.to_ne_bytes()));
-        let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
-        let request = Handle::new(WinHttpOpenRequest(server.0, &HSTRING::from(verb), &HSTRING::from(path), None, None, std::ptr::null(), secure))?;
-        let headers: Vec<u16> = headers.encode_utf16().collect();
-        if !headers.is_empty() {
-            // Une clé ne suit jamais une redirection vers un autre site.
-            WinHttpSetOption(Some(request.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()))?;
-        }
-        let length = body.len() as u32;
-        WinHttpSendRequest(request.0, (!headers.is_empty()).then_some(&headers[..]), (length > 0).then_some(body.as_ptr() as _), length, length, 0)?;
+        let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0))?;
+        let request = Handle::new(WinHttpOpenRequest(server.0, w!("GET"), &HSTRING::from(path), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
         let (mut status, mut size) = (0u32, 4u32);
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut _ as _), &mut size, std::ptr::null_mut())?;

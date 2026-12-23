@@ -201,16 +201,6 @@ fn wall(s: &str) -> Option<i64> {
     if s.as_bytes().get(8) == Some(&b'T') { Some(day + n(9..11)? * 60 + n(11..13)?) } else { Some(day) }
 }
 
-/// « 2026-12-22T15:00:00Z », « 2026-12-22T15:00:00+01:00 » ou « 2026-12-22 » vers des minutes, en temps universel s'il y a un décalage.
-pub fn iso(s: &str) -> Option<i64> {
-    let (head, tail) = s.split_at_checked(19).unwrap_or((s, ""));
-    let shift = tail.rfind(['+', '-']).and_then(|i| {
-        let (h, m) = tail[i + 1..].split_once(':')?;
-        Some((h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?) * if tail[i..].starts_with('-') { -1 } else { 1 })
-    });
-    Some(wall(&head.replace(['-', ':'], ""))? - shift.unwrap_or(0))
-}
-
 /// Durée ISO 8601 (« PT1H30M », « P1D »).
 fn duration(s: &str) -> Option<i64> {
     let (mut total, mut n) = (0, 0);

@@ -17,14 +17,13 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx, TzSpecificLocalTimeToSystemTimeEx};
 use windows::core::{HSTRING, Result, h};
 
-use crate::account::{self, Sessions};
 use crate::agenda;
 use crate::apps::{self, Names};
 use crate::draw::Logo;
 use crate::cards::{Agenda, GitHub, Group, Sky, WEEKS, Weather};
 use crate::origin::Store;
 use crate::settings::{City, Settings};
-use crate::panel::{GENERAL, SERVICES};
+use crate::panel::GENERAL;
 use crate::{AGENDA, CLAUDE, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, update, usage};
 
 /// Sans console, et après tout le reste.
@@ -300,6 +299,11 @@ pub fn calendar_link(text: &str) -> Option<(&'static str, String)> {
     }
 }
 
+/// Un texte copié qui vient bien d'un agenda, mais n'est pas le lien à relier : l'adresse de la page, le code à intégrer…
+pub fn wrong_link(text: &str) -> bool {
+    ["https://calendar.google.com/", "https://outlook.office", "https://outlook.live.com/"].iter().any(|host| text.contains(host)) && calendar_link(text).is_none()
+}
+
 /// Liens enregistrés, un par ligne et un seul par service.
 pub fn saved_links() -> Vec<(&'static str, String)> {
     std::fs::read_to_string(data_dir().join("agenda.txt")).unwrap_or_default().lines().filter_map(calendar_link).collect()
@@ -323,34 +327,11 @@ fn write_links(links: Vec<(&'static str, String)>) -> std::io::Result<()> {
 }
 
 /// Page web de l'agenda désigné par un lien.
-fn link_home(link: &str) -> &'static str {
+pub fn home(link: &str) -> &'static str {
     match link {
         _ if link.starts_with("https://calendar.google.com/") => agenda::Event::GOOGLE,
         _ if link.starts_with("https://outlook.live.com/") => agenda::Event::OUTLOOK_HOME,
         _ => agenda::Event::OUTLOOK_WORK,
-    }
-}
-
-/// D'où viennent les rendez-vous d'un service.
-#[derive(Clone, PartialEq, Debug)]
-pub enum Source {
-    Account,
-    Link(String),
-}
-
-/// Agendas reliés, au plus un par service, dans l'ordre de `SERVICES`. Un compte connecté passe avant un lien.
-pub fn sources() -> Vec<(usize, Source)> {
-    let links = saved_links();
-    let link = |service: usize| links.iter().find(|(name, _)| *name == SERVICES[service]).map(|(_, link)| Source::Link(link.clone()));
-    (0..SERVICES.len()).filter_map(|i| Some((i, if account::connected(i) { Source::Account } else { link(i)? }))).collect()
-}
-
-/// Page web du premier agenda relié.
-pub fn home() -> &'static str {
-    match sources().first() {
-        Some((_, Source::Link(link))) => link_home(link),
-        Some((1, Source::Account)) => agenda::Event::OUTLOOK_WORK,
-        _ => agenda::Event::GOOGLE,
     }
 }
 
@@ -361,7 +342,7 @@ fn read_calendar(link: &str) -> std::result::Result<Vec<agenda::Event>, bool> {
     // Chez Google, l'adresse du calendrier est aussi celle de son propriétaire : elle sert à masquer les invitations refusées.
     let owner = path.strip_prefix("/calendar/ical/").and_then(|p| p.split('/').next()).unwrap_or_default().replace("%40", "@");
     let from = local_minutes().div_euclid(1440) * 1440;
-    let mut parser = agenda::Parser::new(&owner, link_home(link), from, from + 7 * 1440, to_local);
+    let mut parser = agenda::Parser::new(&owner, home(link), from, from + 7 * 1440, to_local);
     match http::get(host, path, |b| parser.feed(b)) {
         Ok(200) if parser.valid => Ok(parser.finish()),
         // 200 sans agenda : une page web, donc un mauvais lien.
@@ -372,30 +353,22 @@ fn read_calendar(link: &str) -> std::result::Result<Vec<agenda::Event>, bool> {
 
 /// Réunit les agendas. Si l'un ne répond pas, son dernier relevé reste affiché.
 fn read_agenda() -> Box<dyn FnMut(&Settings) -> Option<News>> {
-    let mut known: Vec<((usize, Source), Vec<agenda::Event>)> = Vec::new();
-    let mut sessions = Sessions::default();
+    let mut known: Vec<(String, Vec<agenda::Event>)> = Vec::new();
     Box::new(move |_| {
-        let sources = sources();
-        if sources.is_empty() {
+        let links = saved_links();
+        if links.is_empty() {
             return Some(News::Agenda(Agenda::Missing));
         }
-        known.retain(|(source, _)| sources.contains(source));
+        known.retain(|(link, _)| links.iter().any(|(_, l)| l == link));
         let mut refused = None;
-        for source in sources {
-            let answer = match &source {
-                (_, Source::Link(link)) => read_calendar(link),
-                (service, Source::Account) => {
-                    let from = local_minutes().div_euclid(1440) * 1440;
-                    sessions.read(*service, from, from + 7 * 1440, (local_minutes(), utc_minutes()), &to_local)
-                }
-            };
-            match answer {
+        for (service, link) in links {
+            match read_calendar(&link) {
                 Err(false) => {}
                 answer => {
-                    known.retain(|(s, _)| *s != source);
+                    known.retain(|(l, _)| *l != link);
                     match answer {
-                        Ok(events) => known.push((source, events)),
-                        Err(_) => refused = Some(SERVICES[source.0]),
+                        Ok(events) => known.push((link, events)),
+                        Err(_) => refused = Some(service),
                     }
                 }
             }
@@ -412,10 +385,6 @@ fn merge(mut events: Vec<agenda::Event>) -> Vec<agenda::Event> {
     events.sort_by(|a, b| (a.start, a.end, &a.title).cmp(&(b.start, b.end, &b.title)));
     events.dedup_by(|a, b| (a.start, a.end, &a.title, a.all_day) == (b.start, b.end, &b.title, b.all_day));
     events
-}
-
-fn utc_minutes() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 60)
 }
 
 /// Convertit une heure au mur d'un fuseau IANA vers celui du PC, avec les règles d'heure d'été de Windows.
@@ -597,15 +566,9 @@ mod tests {
     #[test]
     #[ignore]
     fn compte() {
-        let services: Vec<_> = sources().into_iter().map(|(service, _)| SERVICES[service]).collect();
-        let from = local_minutes().div_euclid(1440) * 1440;
-        for (service, source) in sources() {
-            let read = match &source {
-                Source::Link(link) => read_calendar(link),
-                Source::Account => Sessions::default().read(service, from, from + 7 * 1440, (local_minutes(), utc_minutes()), &to_local),
-            };
-            let service = SERVICES[service];
-            let Ok(events) = read else { println!("{service} : pas de réponse"); continue };
+        let services: Vec<_> = saved_links().into_iter().map(|l| l.0).collect();
+        for (service, link) in saved_links() {
+            let Ok(events) = read_calendar(&link) else { println!("{service} : pas de réponse"); continue };
             let timed: Vec<_> = events.iter().filter(|e| !e.all_day).collect();
             let odd = timed.iter().filter(|e| !(7 * 60..20 * 60).contains(&e.start.rem_euclid(1440))).count();
             let generic = events.iter().filter(|e| ["", "Occupé", "Occupé(e)", "Busy", "Provisoire", "Tentative", "Absent", "Absent(e)", "Away", "Libre", "Free"].contains(&e.title.trim())).count();
@@ -646,6 +609,9 @@ mod tests {
 
     #[test]
     fn liens() {
+        for (text, wrong) in [("https://calendar.google.com/calendar/embed?src=x", true), ("<iframe src=\"https://calendar.google.com/calendar/embed\">", true), ("https://calendar.google.com/calendar/ical/x/private-1/basic.ics", false), ("https://outlook.office365.com/owa/calendar/x/calendar.html", false), ("https://exemple.fr/", false), ("bonjour", false)] {
+            assert_eq!(wrong_link(text), wrong, "{text}");
+        }
         let of = |s: &str| calendar_link(s).map(|(service, link)| (service, link.rsplit('/').next().unwrap().to_owned()));
         assert_eq!(of(" https://calendar.google.com/calendar/ical/a%40b.fr/private-1/basic.ics\r\n"), Some(("Google", "basic.ics".into())));
         assert_eq!(of("https://outlook.office365.com/owa/calendar/x@y.fr/1/calendar.html"), Some(("Outlook", "calendar.ics".into())));

@@ -306,7 +306,9 @@ pub fn wrap(s: &str, size: f32, weight: Weight, max: f32) -> (&str, &str) {
     let mut fonts = Fonts::new(weight);
     let (mut width, mut cut) = (0.0, None);
     for (i, ch) in s.char_indices() {
-        if ch == ' ' && width <= max {
+        // Un guillemet ou un signe double reste avec son mot.
+        let tied = s[..i].ends_with('«') || s[i..].trim_start().starts_with(['»', '?', ':', ';', '!']);
+        if ch == ' ' && !tied && width <= max {
             cut = Some(i);
         }
         let (font, id) = fonts.find(ch);
