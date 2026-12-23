@@ -3,6 +3,7 @@
 use crate::agenda::{self, Event};
 use crate::draw::{Canvas, DIM, HOT, INNER, OFF, ON, Weight::*, measure, wrap};
 use crate::usage::Usage;
+use crate::{AGENDA, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
 pub const COVER_CELLS: usize = 41 * 41;
 
@@ -392,15 +393,51 @@ pub fn claude((session, week): (Option<u32>, Option<u32>)) -> Canvas {
     c
 }
 
+/// Morceau d'exemple ; sa pochette est un simple dégradé, du rose au bleu.
+fn demo() -> Track {
+    let cover = (0..COVER_CELLS as u32).map(|i| (255 - i / 41 * 5) << 16 | (90 + i % 41 * 3) << 8 | (150 + i / 41 * 2)).collect();
+    Track { title: "Nuit de marbre".into(), artist: "Les Cariatides".into(), cover: Some(cover), playing: true, position: 102_000, at: 1, stamp: 1, duration: 230_000, volume: Some(0.7) }
+}
+
+/// Carte remplie d'un exemple, pour la présentation : au premier lancement, rien n'est encore relié. `now` : minute locale.
+pub fn example(card: usize, now: i64) -> Canvas {
+    match card {
+        MUSIC => {
+            let t = demo();
+            music(&music_base(&t), &t, 1)
+        }
+        CLOCK => clock(&Moment { hour: 14, minute: 32, weekday: 2, day: 22, month: 12 }),
+        WEATHER => weather(Some(&Weather { degrees: 8, night: false, sky: Sky::Partly, label: "Éclaircies", next: "pas de pluie prévue".into() }), true),
+        AGENDA => {
+            // Le prochain rendez-vous est dans une demi-heure, ou à 9 h si la journée est finie.
+            let (day, time) = (now.div_euclid(1440) * 1440, now.rem_euclid(1440));
+            let next = match time {
+                0..480 => day + 540,
+                480..1080 => (now + 30).div_euclid(15) * 15,
+                _ => day + 1440 + 540,
+            };
+            let event = |after: i64, long: i64, title: &str| Event { start: next + after, end: next + after + long, title: title.into(), all_day: false };
+            agenda(&Agenda::Ready(vec![event(-150, 30, "Appel"), event(0, 45, "Point d’équipe"), event(120, 30, "Café avec Léa")], None), now)
+        }
+        NOTIFICATIONS => {
+            let group = |name: &str, logo, text: &str, n: u32| Group { name: name.into(), logo: Some(logo), text: text.into(), ids: (0..n).collect(), open: String::new() };
+            notifications(&[group("Discord", 0, "Théo : tu montes une game ce soir ?", 4), group("Slack", 1, "Léa a posté la maquette dans #produit", 12), group("Teams", 2, "Marc : on décale ?", 1)])
+        }
+        GITHUB => {
+            let mut n = 7u32;
+            let mut level = || {
+                n = n.wrapping_mul(1103515245).wrapping_add(12345);
+                (n >> 16) as u8 % 5
+            };
+            github(Some(&GitHub { levels: (0..WEEKS * 7 - 4).map(|_| level()).collect(), today: 31, login: String::new() }))
+        }
+        _ => claude((Some(42), Some(61))),
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
-
-    fn demo() -> Track {
-        // Pochette d'exemple : un simple dégradé, du rose au bleu.
-        let cover = (0..COVER_CELLS as u32).map(|i| (255 - i / 41 * 5) << 16 | (90 + i % 41 * 3) << 8 | (150 + i / 41 * 2)).collect();
-        Track { title: "Nuit de marbre".into(), artist: "Les Cariatides".into(), cover: Some(cover), playing: true, position: 102_000, at: 1, stamp: 1, duration: 230_000, volume: Some(0.7) }
-    }
 
     pub fn save(name: &str, c: &Canvas) {
         let mut out = format!("P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", c.pw, c.ph).into_bytes();
@@ -432,12 +469,13 @@ pub mod tests {
         save("agenda-refus", &agenda(&Agenda::Ready(day, Some("Outlook")), at(0, 14, 32)));
         save("agenda-refus-seul", &agenda(&Agenda::Ready(vec![], Some("Outlook")), at(0, 14, 32)));
         save("agenda-lien", &agenda(&Agenda::Missing, at(0, 14, 32)));
+        for (hour, name) in [(3, "nuit"), (9, "matin"), (14, "midi"), (17, "soir"), (23, "fin")] {
+            save(&format!("exemple-{name}"), &example(AGENDA, at(0, hour, 52)));
+        }
         let g = |name: &str, logo, text: &str, n: u32| Group { name: name.into(), logo, text: text.into(), ids: (0..n).collect(), open: String::new() };
         save("notifs", &notifications(&[g("Discord", Some(0), "Théo : tu montes une game ce soir ?", 4), g("Slack", Some(1), "Léa a posté la maquette v3 dans #produit 🎉 et beaucoup de texte", 12), g("Teams", Some(2), "Marc : on décale ?", 1)]));
         save("notifs-autre", &notifications(&[g("PowerToys", None, "Mise à jour disponible", 1)]));
-        let mut n = 7u32;
-        let levels = (0..WEEKS * 7 - 4).map(|_| { n = n.wrapping_mul(1103515245).wrapping_add(12345); (n >> 16) as u8 % 5 }).collect();
-        save("github", &github(Some(&GitHub { levels, today: 31, login: String::new() })));
+        save("github", &example(GITHUB, 0));
         save("claude", &claude((Some(42), Some(61))));
         save("claude-plein", &claude((Some(100), Some(85))));
         save("claude-rien", &claude((None, None)));

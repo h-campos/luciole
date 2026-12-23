@@ -20,7 +20,7 @@ for y in range(H // 4):
         if RAMP[y % 4][x % 4] < (x * 4 / W * 0.45 + y * 4 / H * 0.75) * 16:
             small.putpixel((x, y), (150, 170, 194))
 image = small.resize((W, H), Image.NEAREST)
-for name, x, y in [("accueil-1", 270, (H - 1120) // 2), ("musique", 1420, 40), ("horloge", 1420, 364), ("meteo2", 1744, 364), ("agenda", 1420, 688),
+for name, x, y in [("accueil-0", 270, (H - 1120) // 2), ("musique", 1420, 40), ("horloge", 1420, 364), ("meteo2", 1744, 364), ("agenda", 1420, 688),
                    ("notifs", 1420, 1012), ("github", 1420, 1336), ("claude", 1744, 1336)]:
     card = picture(name)
     image.paste(card, (x, y), card)

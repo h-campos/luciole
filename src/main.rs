@@ -97,6 +97,8 @@ struct Open {
     window: HWND,
     state: Panel,
     zones: Vec<Zone>,
+    /// Les cartes déjà dessinées, tant que la présentation les montre toutes.
+    wall: Vec<Canvas>,
 }
 
 type Percents = (Option<u32>, Option<u32>);
@@ -411,8 +413,13 @@ fn present(window: HWND, image: &Canvas) {
 
 impl App {
     fn show_all(&mut self) {
-        if draw::set_scale(screen_scale()) && self.music.is_some() {
-            self.music = self.track.as_ref().map(cards::music_base);
+        if draw::set_scale(screen_scale()) {
+            if self.music.is_some() {
+                self.music = self.track.as_ref().map(cards::music_base);
+            }
+            if let Some(p) = &mut self.panel {
+                p.wall.clear();
+            }
         }
         self.tick_minute();
         self.tick_second();
@@ -453,6 +460,20 @@ impl App {
         }
     }
 
+    /// La carte telle qu'elle sera sur le bureau : la vraie si elle a déjà ses informations, sinon un exemple.
+    fn preview(&self, card: usize) -> Canvas {
+        let real = match card {
+            MUSIC => self.music.is_some(),
+            WEATHER => self.weather.is_some(),
+            AGENDA => matches!(self.agenda, Agenda::Ready(..)),
+            NOTIFICATIONS => !self.groups.is_empty(),
+            GITHUB => self.github.is_some(),
+            CLAUDE => self.percents != (None, None),
+            _ => true,
+        };
+        if real { self.image(card) } else { cards::example(card, local_minutes()) }
+    }
+
     /// Redessine une carte, et la fenêtre des paramètres si elle en montre l'aperçu.
     fn show(&self, card: usize) {
         if self.visible(card) {
@@ -462,7 +483,14 @@ impl App {
 
     fn update(&mut self, card: usize) {
         self.show(card);
-        if self.panel.as_ref().is_some_and(|p| p.state.page == card) {
+        let Some(p) = &self.panel else { return };
+        if p.wall.len() > card {
+            let image = self.preview(card);
+            if let Some(p) = &mut self.panel {
+                p.wall[card] = image;
+            }
+            self.draw_panel();
+        } else if p.state.page == card {
             self.draw_panel();
         }
     }
@@ -720,7 +748,7 @@ impl App {
                 let instance = GetModuleHandleW(None).ok().map(Into::into);
                 let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, w!("Paramètres de Luciole"), WS_POPUP | WS_SYSMENU, (area.left + area.right) / 2, (area.top + area.bottom) / 2, 0, 0, None, None, instance, None) else { return };
                 let state = Panel { startup: setup::startup(), gh: feeds::tool("gh").is_some(), claude: feeds::tool("claude").is_some(), ..Default::default() };
-                self.panel = Some(Open { window, state, zones: Vec::new() });
+                self.panel = Some(Open { window, state, zones: Vec::new(), wall: Vec::new() });
             }
             if let Some(Open { state, .. }) = &mut self.panel && state.tour.is_none() {
                 if self.settings.welcomed {
@@ -750,11 +778,21 @@ impl App {
 
     fn draw_panel(&mut self) {
         let Some(p) = &self.panel else { return };
+        let wall = match p.state.tour {
+            Some(panel::MODULES) if p.wall.is_empty() => Some((0..COUNT).map(|card| self.preview(card)).collect()),
+            Some(panel::MODULES) => None,
+            _ => Some(Vec::new()),
+        };
+        if let (Some(p), Some(wall)) = (&mut self.panel, wall) {
+            p.wall = wall;
+        }
+        let Some(p) = &self.panel else { return };
         let page = p.state.page;
         let links = feeds::saved_links();
         let facts = Facts {
             settings: &self.settings,
             card: (page < COUNT).then(|| self.image(page)),
+            all: &p.wall,
             agenda: &self.agenda,
             linked: panel::SERVICES.map(|service| links.iter().any(|(s, _)| *s == service)),
             login: self.github.as_ref().map(|g| g.login.as_str()),

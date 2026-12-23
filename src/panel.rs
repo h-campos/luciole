@@ -10,6 +10,10 @@ use crate::{AGENDA, CLAUDE, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER}
 /// Les paramètres sont en largeur, avec un menu ; la présentation est en hauteur, une étape à la fois.
 const SETTINGS: (i32, i32) = (600, 488);
 const TOUR: (i32, i32) = (440, 560);
+/// Le choix des modules est plus large : toutes les cartes y sont, à leur vraie taille.
+const WALL: (i32, i32) = (860, 560);
+/// Rang de cette étape.
+pub const MODULES: usize = 1;
 /// Dernière page, après celles des cartes.
 pub const GENERAL: usize = COUNT;
 pub const SERVICES: [&str; 2] = ["Google", "Outlook"];
@@ -18,8 +22,6 @@ pub const SERVICES: [&str; 2] = ["Google", "Outlook"];
 const WIDE: f32 = 376.0;
 const ROWS: f32 = 240.0;
 const ROW: f32 = 44.0;
-/// Hauteur d'un module dans la présentation.
-const TILE: f32 = 62.0;
 const RAISED: u32 = 0x1d1d20;
 const HOVER: u32 = 0x2b2b30;
 const INK: u32 = 0x0a0a0b;
@@ -224,6 +226,8 @@ pub struct Facts<'a> {
     pub settings: &'a Settings,
     /// La carte de la page ouverte, telle qu'elle est sur le bureau.
     pub card: Option<Canvas>,
+    /// Toutes les cartes, pour l'étape des modules ; vide ailleurs.
+    pub all: &'a [Canvas],
     pub agenda: &'a Agenda,
     /// Services dont un lien est enregistré, dans l'ordre de `SERVICES`.
     pub linked: [bool; 2],
@@ -281,8 +285,12 @@ impl Sheet<'_> {
         }
         let x = self.left + if logo.is_some() { 26.0 } else { 0.0 };
         self.label(x, y, self.right() - 56.0 - x, title, detail, DIM);
-        let (left, top) = (self.right() - 44.0, y + 11.0);
-        self.c.pill(left, top, 44.0, 22.0, 7.0, if self.hot(action) { HOVER } else { RAISED });
+        self.toggle(self.right() - 44.0, y + 11.0, on, self.hot(action));
+        self.zone(action, self.left - 8.0, y, WIDE + 16.0, ROW);
+    }
+
+    fn toggle(&mut self, left: f32, top: f32, on: bool, hot: bool) {
+        self.c.pill(left, top, 44.0, 22.0, 7.0, if hot { HOVER } else { RAISED });
         for i in 0..21 {
             let (col, row) = (i % 7, i / 7);
             let (r, color) = match if on { col >= 4 } else { col <= 2 } {
@@ -292,7 +300,6 @@ impl Sheet<'_> {
             };
             self.c.disc(left + 7.0 + col as f32 * 5.0, top + 6.0 + row as f32 * 5.0, r, color);
         }
-        self.zone(action, self.left - 8.0, y, WIDE + 16.0, ROW);
     }
 
     /// Bouton calé à droite sur `right` ; renvoie son bord gauche.
@@ -327,26 +334,24 @@ impl Sheet<'_> {
         self.zone(Action::Field, self.left, y, w, 36.0);
     }
 
-    /// Un module à la place de sa carte sur le bureau : allumé ou éteint d'un clic.
-    fn tile(&mut self, x: f32, y: f32, w: f32, title: &str, detail: &str, on: bool, action: Action) {
+    /// Un module : sa vraie carte, estompée s'il est éteint, avec son nom et son interrupteur. Tout le bloc se clique.
+    fn module(&mut self, x: f32, y: f32, card: usize, image: &Canvas, on: bool) {
+        let (action, w) = (Action::Show(card), image.w as f32);
         let hot = self.hot(action);
-        self.c.pill(x, y, w, TILE, 10.0, if on || hot { OFF } else { RAISED });
-        if !on || !hot {
-            self.c.pill(x + 1.0, y + 1.0, w - 2.0, TILE - 2.0, 9.0, if on { RAISED } else { INK });
+        if hot {
+            self.c.pill(x - 6.0, y - 4.0, w + 12.0, 182.0, 16.0, RAISED);
         }
-        self.c.text(title, x + 14.0, y + 26.0, 13.0, Semibold, if on { ON } else { DIM }, 0.0, w - 50.0);
-        self.c.text(detail, x + 14.0, y + 43.0, 11.0, Regular, DIM, 0.0, w - 28.0);
-        for i in 0..9 {
-            let (r, color) = if on { (2.1, ON) } else { (0.8, 0x4a4a51) };
-            self.c.disc(x + w - 26.0 + (i % 3) as f32 * 5.0, y + 17.0 + (i / 3) as f32 * 5.0, r, color);
-        }
-        self.zone(action, x, y, w, TILE);
+        self.c.paste(image, x as i32, y as i32, if on { 1.0 } else if hot { 0.45 } else { 0.25 });
+        self.c.text(NAMES[card], x + 2.0, y + 167.0, 13.0, Semibold, if on { ON } else { DIM }, 0.0, w - 52.0);
+        self.toggle(x + w - 44.0, y + 152.0, on, hot);
+        self.zone(action, x - 6.0, y - 4.0, w + 12.0, 182.0);
     }
 
     /// Texte centré de la présentation.
     fn center(&mut self, y: f32, size: f32, strong: bool, text: &str) {
         let (weight, color) = if strong { (Semibold, ON) } else { (Regular, DIM) };
-        self.c.text(text, self.left + WIDE / 2.0, y, size, weight, color, 0.5, WIDE);
+        let w = size_of(self.panel).0 as f32;
+        self.c.text(text, w / 2.0, y, size, weight, color, 0.5, w - 64.0);
     }
 
     fn notes(&mut self, y: f32, lines: &[(&str, bool)]) {
@@ -369,13 +374,18 @@ fn mark(c: &mut Canvas, x: f32, y: f32, step: f32, r: f32) {
 }
 
 /// Taille de la fenêtre, selon ce qu'elle montre.
-pub fn size(panel: &Panel) -> (i32, i32) {
-    if panel.tour.is_some() { TOUR } else { SETTINGS }
+fn size_of(panel: &Panel) -> (i32, i32) {
+    match panel.tour {
+        Some(MODULES) => WALL,
+        Some(_) => TOUR,
+        None => SETTINGS,
+    }
 }
 
 pub fn view(panel: &Panel, facts: &Facts) -> (Canvas, Vec<Zone>) {
-    let (w, h) = size(panel);
-    let mut s = Sheet { c: Canvas::card(w, h), left: if panel.tour.is_some() { 32.0 } else { 200.0 }, zones: Vec::new(), panel };
+    let (w, h) = size_of(panel);
+    let left = if panel.tour.is_some() { (w as f32 - WIDE) / 2.0 } else { 200.0 };
+    let mut s = Sheet { c: Canvas::card(w, h), left, zones: Vec::new(), panel };
     match panel.tour {
         Some(step) => tour(&mut s, facts, step),
         None => page(&mut s, facts),
@@ -532,20 +542,20 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
             s.center(430.0, 13.0, false, "de petits widgets qui se font oublier sur ton bureau.");
         }
         Step::Modules => {
-            s.center(84.0, 20.0, true, "Choisis tes modules");
-            s.center(107.0, 12.0, false, "Voici leur place sur ton bureau. Allume ceux qui te servent.");
-            let half = (WIDE - 8.0) / 2.0;
-            let tiles = [
-                (MUSIC, 0, 0.0, WIDE, "Spotify : pochette, lecture et volume"),
-                (CLOCK, 1, 0.0, half, "L’heure et la date"),
-                (WEATHER, 1, half + 8.0, half, "Le ciel et la pluie à venir"),
-                (AGENDA, 2, 0.0, WIDE, "Tes rendez-vous Google et Outlook"),
-                (NOTIFICATIONS, 3, 0.0, WIDE, "Discord, Slack, Teams et les autres"),
-                (GITHUB, 4, 0.0, half, if s.panel.gh { "Tes contributions" } else { "Outil gh absent" }),
-                (CLAUDE, 4, half + 8.0, half, if s.panel.claude { "Ton usage" } else { "Claude Code absent" }),
-            ];
-            for (card, row, x, w, detail) in tiles {
-                s.tile(s.left + x, 126.0 + row as f32 * (TILE + 8.0), w, NAMES[card], detail, !facts.settings.hidden[card], Action::Show(card));
+            s.center(77.0, 20.0, true, "Choisis tes modules");
+            let lacks = |here: bool, card: usize| !here && !facts.settings.hidden[card];
+            let (text, color) = match (lacks(s.panel.gh, GITHUB), lacks(s.panel.claude, CLAUDE)) {
+                (false, false) => ("Voici les cartes en taille réelle. Celles qui attendent tes informations montrent un exemple.", DIM),
+                (true, false) => ("GitHub a besoin de l’outil gh, absent de ce PC.", HOT),
+                (false, true) => ("Claude a besoin de Claude Code, absent de ce PC.", HOT),
+                (true, true) => ("GitHub et Claude ont besoin d’outils absents de ce PC.", HOT),
+            };
+            s.c.text(text, middle, 98.0, 12.0, Regular, color, 0.5, 796.0);
+            // Cinq colonnes de cartes carrées ; une carte large en occupe deux.
+            for (card, column, row) in [(MUSIC, 0, 0), (CLOCK, 2, 0), (WEATHER, 3, 0), (GITHUB, 4, 0), (AGENDA, 0, 1), (NOTIFICATIONS, 2, 1), (CLAUDE, 4, 1)] {
+                if let Some(image) = facts.all.get(card) {
+                    s.module(32.0 + column as f32 * 162.0, 112.0 + row as f32 * 184.0, card, image, !facts.settings.hidden[card]);
+                }
             }
         }
         Step::Setup(card) => {
@@ -781,13 +791,14 @@ mod tests {
             let (image, zones) = view(panel, &facts);
             cards::tests::save(name, &image);
             for (i, a) in zones.iter().enumerate() {
-                assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= size(panel).0 as f32 && a.y + a.h <= size(panel).1 as f32, "{name} : {:?} dépasse", a.action);
+                assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= size_of(panel).0 as f32 && a.y + a.h <= size_of(panel).1 as f32, "{name} : {:?} dépasse", a.action);
                 assert_eq!(hit(&zones, (a.x + a.w / 2.0) as i32, (a.y + a.h / 2.0) as i32), Some(a.action), "{name} : zone recouverte");
                 assert!(zones[..i].iter().all(|b| a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y), "{name} : {:?} chevauche", a.action);
             }
         };
         let version = Version::Current;
-        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, settings, card: sample(page), agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
+        let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872)).collect();
+        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, settings, card: sample(page), all: &wall, agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
         for page in 0..=GENERAL {
             let mut p = Panel { startup: true, gh: true, claude: true, ..Default::default() };
             p.enter(page, &base);
@@ -838,7 +849,7 @@ mod tests {
     fn clavier() {
         let p = Panel { page: CLOCK, ..Default::default() };
         let s = Settings::default();
-        let facts = Facts { version: &Version::Unknown, settings: &s, card: None, agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Unknown, settings: &s, card: None, all: &[], agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
         let zones = view(&p, &facts).1;
         let mut at = None;
         let tour: Vec<_> = (0..4).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();

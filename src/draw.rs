@@ -71,9 +71,14 @@ impl Canvas {
     pub fn card(w: i32, h: i32) -> Self {
         let scale = scale();
         let (pw, ph) = ((w as f32 * scale).round() as i32, (h as f32 * scale).round() as i32);
-        let mut px = vec![0; (pw * ph) as usize];
+        let mut px = vec![0xff00_0000 | CARD; (pw * ph) as usize];
         for (i, p) in px.iter_mut().enumerate() {
             let (x, y) = ((i as i32 % pw) as f32 + 0.5, (i as i32 / pw) as f32 + 0.5);
+            // Loin des bords, le fond est déjà le bon.
+            if x.min(pw as f32 - x).min(y).min(ph as f32 - y) > RADIUS * scale {
+                continue;
+            }
+            *p = 0;
             let d = rounded(x, y, 0.0, 0.0, pw as f32, ph as f32, RADIUS * scale);
             let alpha = (0.5 - d).clamp(0.0, 1.0);
             if alpha > 0.0 {
@@ -120,7 +125,15 @@ impl Canvas {
     }
 
     pub fn pill(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
-        self.fill(x, y, x + w, y + h, color, |px, py| rounded(px, py, x, y, w, h, r) <= 0.0);
+        let k = self.scale;
+        for py in (y * k).floor() as i32..((y + h) * k).ceil() as i32 {
+            for px in (x * k).floor() as i32..((x + w) * k).ceil() as i32 {
+                let inside = |dx: f32, dy: f32| rounded((px as f32 + dx) / k, (py as f32 + dy) / k, x, y, w, h, r);
+                // Loin du bord, tout le pixel est dedans : inutile de l'échantillonner.
+                let hits = if inside(0.5, 0.5) * k < -1.0 { 16 } else { (0..16).filter(|i| inside((i % 4) as f32 / 4.0 + 0.125, (i / 4) as f32 / 4.0 + 0.125) <= 0.0).count() };
+                self.blend(px, py, color, hits as f32 / 16.0);
+            }
+        }
     }
 
     /// Contour d'un pixel et demi.
@@ -133,6 +146,12 @@ impl Canvas {
         let (x, y) = ((x as f32 * self.scale).round() as i32, (y as f32 * self.scale).round() as i32);
         for (i, &p) in image.px.iter().enumerate() {
             let (px, py, alpha) = (x + i as i32 % image.pw, y + i as i32 / image.pw, (p >> 24) as f32 / 255.0);
+            // Un pixel plein se recopie tel quel.
+            if alpha * strength >= 1.0 && px >= 0 && py >= 0 && px < self.pw && py < self.ph {
+                let to = &mut self.px[(py * self.pw + px) as usize];
+                *to = *to & 0xff00_0000 | p & 0xff_ffff;
+                continue;
+            }
             if alpha > 0.0 {
                 // Les couleurs sont prémultipliées : on retrouve la teinte pleine avant de mélanger.
                 let ch = |s: u32| (((p >> s & 255) as f32 / alpha).min(255.0) as u32) << s;

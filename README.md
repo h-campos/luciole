@@ -2,7 +2,7 @@
 
 De petits widgets posés sur le bureau de Windows : musique, heure, météo, agenda, notifications, GitHub et Claude.
 
-![Les cartes de Luciole sur le bureau et le choix des modules](assets/apercu.webp)
+![Les cartes de Luciole sur le bureau, et sa fenêtre de bienvenue](assets/apercu.webp)
 
 ## Installer
 
@@ -60,7 +60,7 @@ Pour compiler sans Visual Studio, prends la version `stable-x86_64-pc-windows-gn
 
 **Tests.** `cargo test` lance les tests courants. Ceux marqués `ignore` utilisent le réseau ou le vrai bureau et se lancent un par un. Attention à `lien` : il remplace les liens d'agenda enregistrés.
 
-**Outils.** `outils/mesure.py` mesure la mémoire et le processeur utilisés, `outils/icone.py` refait l'icône, `outils/apercu.py` refait l'image de cette notice, `outils/toast.ps1` envoie des notifications d'essai.
+**Outils.** `outils/mesure.py` mesure la mémoire et le processeur utilisés, `outils/icone.py` refait l'icône, `outils/apercu.py` refait l'image de cette notice, `outils/ailleurs.py` lance un essai dans une session Windows invisible, `outils/toast.ps1` envoie des notifications d'essai.
 
 **Publier une version.** Change le numéro dans `Cargo.toml`, ajoute la section correspondante dans `NOUVEAUTES.md`, puis envoie sur `main`. GitHub teste, compile et publie `Luciole.exe`. Les Luciole déjà installées le proposent dans les deux heures.
 

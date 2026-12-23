@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 1.3.0
+
+- **Choix des modules** : la présentation montre maintenant les vraies cartes, en taille réelle. Celles qui n'ont pas encore tes informations sont remplies d'un exemple.
+- **Dessin plus léger** : les cartes et les fenêtres demandent moins de calcul.
+
 ## 1.2.0
 
 - **Présentation redessinée** : elle a maintenant sa propre fenêtre, bien différente des paramètres. Une étape à la fois, et les modules se choisissent sur un plan du bureau. Pour la revoir : Paramètres, « Général », « Revoir ».
