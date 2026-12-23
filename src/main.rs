@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod agenda;
+mod apps;
 mod cards;
 mod draw;
 mod feeds;
@@ -24,7 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::DataExchange::{AddClipboardFormatListener, CloseClipboard, GetClipboardData, OpenClipboard, RemoveClipboardFormatListener};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
@@ -65,6 +66,8 @@ const TICK_SECOND: usize = 2;
 const TICK_WATCH: usize = 3;
 /// Pause dans la frappe avant de chercher une ville.
 const TICK_SEARCH: usize = 4;
+/// Clignotement du curseur dans un champ.
+const TICK_CARET: usize = 5;
 const WM_NEWS: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
 /// Relancer Luciole alors qu'elle tourne ouvre ses paramètres.
@@ -81,6 +84,8 @@ enum News {
     GitHub(GitHub),
     Agenda(Agenda),
     Notifications(Vec<Group>),
+    /// Applications à proposer dans les paramètres.
+    Apps(Vec<apps::App>),
     Usage(Usage),
     /// Le relevé de cette carte n'a pas abouti.
     Failed(usize),
@@ -99,6 +104,7 @@ struct Open {
     zones: Vec<Zone>,
     /// Les cartes déjà dessinées, tant que la présentation les montre toutes.
     wall: Vec<Canvas>,
+    apps: Option<Vec<apps::App>>,
 }
 
 type Percents = (Option<u32>, Option<u32>);
@@ -140,6 +146,10 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let asked = |name: &str| args.iter().any(|a| a == name);
     unsafe {
+        if asked(apps::ASK) {
+            apps::print();
+            return Ok(());
+        }
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if asked("--desinstaller") {
             setup::uninstall(asked("--silencieux"));
@@ -335,7 +345,13 @@ fn open(target: impl Into<String>) {
 
 fn clipboard(owner: HWND) -> Option<String> {
     unsafe {
-        OpenClipboard(Some(owner)).ok()?;
+        // Le programme qui vient de copier peut le tenir encore un instant.
+        if !(0..6).any(|n| {
+            std::thread::sleep(std::time::Duration::from_millis(n * 8));
+            OpenClipboard(Some(owner)).is_ok()
+        }) {
+            return None;
+        }
         let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
             let memory = HGLOBAL(h.0);
             let at = GlobalLock(memory) as *const u16;
@@ -630,6 +646,12 @@ impl App {
                 self.usage = usage;
                 self.show_claude();
             }
+            News::Apps(list) => {
+                if let Some(p) = &mut self.panel {
+                    p.apps = Some(list);
+                    self.draw_panel();
+                }
+            }
             News::Notifications(groups) => {
                 if groups != self.groups {
                     let was = self.visible(NOTIFICATIONS);
@@ -748,7 +770,9 @@ impl App {
                 let instance = GetModuleHandleW(None).ok().map(Into::into);
                 let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, w!("Paramètres de Luciole"), WS_POPUP | WS_SYSMENU, (area.left + area.right) / 2, (area.top + area.bottom) / 2, 0, 0, None, None, instance, None) else { return };
                 let state = Panel { startup: setup::startup(), gh: feeds::tool("gh").is_some(), claude: feeds::tool("claude").is_some(), ..Default::default() };
-                self.panel = Some(Open { window, state, zones: Vec::new(), wall: Vec::new() });
+                self.panel = Some(Open { window, state, zones: Vec::new(), wall: Vec::new(), apps: None });
+                _ = AddClipboardFormatListener(window);
+                _ = self.feeds.send(Ask::Apps);
             }
             if let Some(Open { state, .. }) = &mut self.panel && state.tour.is_none() {
                 if self.settings.welcomed {
@@ -767,7 +791,10 @@ impl App {
 
     fn close_panel(&mut self) {
         if let Some(p) = self.panel.take() {
-            unsafe { _ = DestroyWindow(p.window) };
+            unsafe {
+                _ = RemoveClipboardFormatListener(p.window);
+                _ = DestroyWindow(p.window);
+            }
             // Fermée en route, la présentation ne revient pas d'elle-même : elle se retrouve dans la page Général.
             if p.state.tour.is_some() && !self.settings.welcomed {
                 self.settings.welcomed = true;
@@ -798,6 +825,7 @@ impl App {
             login: self.github.as_ref().map(|g| g.login.as_str()),
             failed: self.failed,
             version: &self.version,
+            apps: p.apps.as_deref(),
         };
         let (image, zones) = panel::view(&p.state, &facts);
         let mut old = RECT::default();
@@ -847,9 +875,20 @@ impl App {
         match action {
             Action::Close => return self.close_panel(),
             Action::Page(page) => p.enter(page, &self.settings),
-            Action::Field => p.field.all = true,
+            Action::Field => {}
             Action::Show(card) => self.change(|s| s.hidden[card] ^= true),
-            Action::App(app) => self.change(|s| s.muted[app] ^= true),
+            Action::App(i) => match shown.apps.as_ref().and_then(|a| a.get(i)) {
+                Some(app) if app.blocked => open("ms-settings:notifications"),
+                Some(app) => {
+                    let name = app.name.clone();
+                    self.change(|s| match s.muted.iter().position(|m| *m == name) {
+                        Some(at) => _ = s.muted.remove(at),
+                        None => s.muted.push(name),
+                    });
+                }
+                None => {}
+            },
+            Action::Turn(forward) => p.turn(forward, shown.apps.as_ref().map_or(0, Vec::len)),
             Action::City(i) => {
                 if let Search::Found(mut list) = std::mem::take(&mut p.search) && i < list.len() {
                     let city = list.swap_remove(i);
@@ -868,22 +907,14 @@ impl App {
                     p.note = Some((true, "Ce nom de compte n’est pas valable sur GitHub.".into()));
                 }
             }
-            Action::Paste(asked) => match clipboard(window).as_deref().and_then(feeds::calendar_link) {
-                Some(link) => {
-                    let other = if link.0 == panel::SERVICES[asked] { "" } else { " C’est un lien d’un autre service, il est rangé à sa place." };
-                    p.note = Some((false, format!("Lien {} enregistré, lecture en cours.{other}", link.0)));
-                    self.use_link(link);
+            Action::Link(service) if p.wait.take() == Some(service) => {} // l'attente est annulée
+            Action::Link(service) => match copied_link(window).filter(|link| link.0 == panel::SERVICES[service]) {
+                Some(link) => self.linked(link),
+                None => {
+                    (p.wait, p.note) = (Some(service), None);
+                    open(["https://calendar.google.com/calendar/r/settings", "https://outlook.office.com/calendar/"][service]);
                 }
-                None => p.note = Some((true, "Il n’y a pas de lien iCal dans le presse-papiers. Copie d’abord le lien, puis reviens ici.".into())),
             },
-            Action::Where(service) => {
-                let (page, path) = [
-                    ("https://calendar.google.com/calendar/r/settings", "Dans Google Agenda : choisis ton agenda à gauche, puis copie l’« Adresse secrète au format iCal »."),
-                    ("https://outlook.office.com/calendar/", "Dans Outlook : Paramètres, Calendrier, Calendriers partagés, « Publier un calendrier », puis copie le lien ICS."),
-                ][service];
-                p.note = Some((false, path.into()));
-                open(page);
-            }
             // Retrouver un lien prend du temps : on demande un second clic.
             Action::Remove(service) if confirmed != Some(service) => p.confirm = Some(service),
             Action::Remove(service) => {
@@ -974,13 +1005,57 @@ impl App {
         self.draw_panel();
     }
 
+    /// Un lien d'agenda vient d'être trouvé : il est enregistré et lu tout de suite.
+    fn linked(&mut self, link: (&'static str, String)) {
+        if let Some(p) = &mut self.panel {
+            p.state.wait = None;
+            p.state.note = Some((false, format!("{} est relié, lecture en cours.", link.0)));
+        }
+        self.use_link(link);
+    }
+
+    /// Le presse-papiers a changé : regardé seulement pendant l'attente d'un lien d'agenda.
+    fn copied(&mut self) {
+        let Some(window) = self.panel.as_ref().filter(|p| p.state.wait.is_some()).map(|p| p.window) else { return };
+        if let Some(link) = clipboard(window).as_deref().and_then(feeds::calendar_link) {
+            self.linked(link);
+            self.draw_panel();
+            // La fenêtre repasse devant le navigateur, sans lui prendre le clavier.
+            for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                unsafe { _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            }
+        }
+    }
+
+    /// Fait clignoter le curseur au rythme de Windows, tant qu'un champ est actif et que la fenêtre a le clavier.
+    /// `left` : la fenêtre est en train de perdre le clavier.
+    fn blink(&mut self, tick: bool, left: bool) {
+        let Some(open) = &mut self.panel else { return };
+        let typing = !left && open.state.focus == Some(Action::Field) && unsafe { GetFocus() } == open.window;
+        let shown = typing && !(tick && open.state.caret);
+        unsafe {
+            match GetCaretBlinkTime() {
+                time if typing && time != u32::MAX => _ = SetTimer(Some(open.window), TICK_CARET, time.max(200), None),
+                _ => _ = KillTimer(Some(open.window), TICK_CARET),
+            }
+        }
+        if open.state.caret != shown {
+            open.state.caret = shown;
+            self.draw_panel();
+        }
+    }
+
     /// Un caractère tapé ; les codes sous 32 sont des raccourcis (Ctrl+A, Ctrl+V, Retour arrière).
     fn letter(&mut self, code: u32) {
         let Some(open) = &mut self.panel else { return };
         let (window, p) = (open.window, &mut open.state);
         if p.focus != Some(Action::Field) {
             if code == 22 && p.page == AGENDA {
-                self.act(Action::Paste(0));
+                match clipboard(window).as_deref().and_then(feeds::calendar_link) {
+                    Some(link) => self.linked(link),
+                    None => p.note = Some((true, "Il n’y a pas de lien d’agenda dans le presse-papiers.".into())),
+                }
+                self.draw_panel();
             }
             return;
         }
@@ -1104,16 +1179,36 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_MOUSELEAVE => with_app(|a| a.hover(None)),
         WM_LBUTTONDOWN => with_app(|a| {
             let action = over(a, x, y);
-            if let Some(p) = &mut a.panel {
-                (p.state.keys, p.state.focus, p.state.field.all) = (false, None, false);
+            if let Some(Open { state, .. }) = &mut a.panel {
+                let again = state.focus == Some(Action::Field);
+                (state.keys, state.focus, state.field.all) = (false, None, false);
+                if action == Some(Action::Field) {
+                    state.point(x, again);
+                }
             }
             match action {
                 Some(action) => a.act(action),
                 None => a.draw_panel(),
             }
+            a.blink(false, false);
         }),
-        WM_KEYDOWN => with_app(|a| a.key(VIRTUAL_KEY(wp.0 as u16), unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0)),
-        WM_CHAR => with_app(|a| a.letter(wp.0 as u32)),
+        WM_MOUSEWHEEL => with_app(|a| {
+            if let Some(p) = &mut a.panel && p.state.page == NOTIFICATIONS {
+                p.state.turn(((wp.0 >> 16) as i16) < 0, p.apps.as_ref().map_or(0, Vec::len));
+                a.draw_panel();
+            }
+        }),
+        WM_KEYDOWN => with_app(|a| {
+            a.key(VIRTUAL_KEY(wp.0 as u16), unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+            a.blink(false, false);
+        }),
+        WM_CHAR => with_app(|a| {
+            a.letter(wp.0 as u32);
+            a.blink(false, false);
+        }),
+        WM_SETFOCUS | WM_KILLFOCUS => with_app(|a| a.blink(false, msg == WM_KILLFOCUS)),
+        WM_TIMER if wp.0 == TICK_CARET => with_app(|a| a.blink(true, false)),
+        WM_CLIPBOARDUPDATE => with_app(App::copied),
         WM_TIMER if wp.0 == TICK_SEARCH => with_app(App::search),
         WM_CLOSE => with_app(App::close_panel),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

@@ -2,9 +2,10 @@
 //! Comme les cartes, elles se dessinent et se testent hors écran.
 
 use crate::cards::Agenda;
+use crate::apps::App;
 use crate::draw::{Canvas, DIM, HOT, OFF, ON, Weight::*, measure, mix};
 use crate::update::VERSION;
-use crate::settings::{APPS, City, NAMES, Settings};
+use crate::settings::{City, NAMES, Settings};
 use crate::{AGENDA, CLAUDE, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
 /// Les paramètres sont en largeur, avec un menu ; la présentation est en hauteur, une étape à la fois.
@@ -12,6 +13,10 @@ const SETTINGS: (i32, i32) = (600, 488);
 const TOUR: (i32, i32) = (440, 560);
 /// Le choix des modules est plus large : toutes les cartes y sont, à leur vraie taille.
 const WALL: (i32, i32) = (860, 560);
+/// Applications par page.
+const CHIPS: usize = 8;
+/// Hauteur d'une rangée d'applications.
+const PITCH: f32 = 40.0;
 /// Rang de cette étape.
 pub const MODULES: usize = 1;
 /// Dernière page, après celles des cartes.
@@ -32,13 +37,15 @@ pub enum Action {
     Page(usize),
     /// Montre ou cache une carte.
     Show(usize),
-    /// Affiche ou tait les notifications d'une application.
+    /// Affiche ou tait les notifications d'une application de la liste.
     App(usize),
+    /// Page suivante ou précédente de cette liste.
+    Turn(bool),
     Field,
     Apply,
     City(usize),
-    Paste(usize),
-    Where(usize),
+    /// Relie un agenda, ou arrête d'attendre son lien.
+    Link(usize),
     Remove(usize),
     /// Ouvre la page de Windows qui autorise la lecture des notifications.
     Access,
@@ -189,6 +196,12 @@ pub struct Panel {
     pub keys: bool,
     pub field: Field,
     pub search: Search,
+    /// Le curseur clignote : `true` quand il se voit.
+    pub caret: bool,
+    /// Page de la liste des applications.
+    pub sheet: usize,
+    /// Service dont on attend le lien dans le presse-papiers.
+    pub wait: Option<usize>,
     /// Lien d'agenda dont le retrait attend un second clic.
     pub confirm: Option<usize>,
     /// Réponse à la dernière action ; `true` si c'est un problème.
@@ -202,6 +215,24 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Clic dans le champ, à l'abscisse `x` de la fenêtre : le premier sélectionne tout, le suivant place le curseur.
+    pub fn point(&mut self, x: i32, again: bool) {
+        let left = if self.tour.is_some() { 32.0 } else { 200.0 };
+        let at = x as f32 - left - 12.0;
+        let field = &mut self.field;
+        field.all = !again;
+        if again {
+            let ends = field.text.char_indices().map(|(i, _)| i).chain([field.text.len()]);
+            field.caret = ends.min_by_key(|i| (measure(&field.text[..*i], 13.0, Regular) - at).abs() as i32).unwrap_or(0);
+        }
+    }
+
+    /// Tourne la page de la liste des applications, qui en compte `count`.
+    pub fn turn(&mut self, forward: bool, count: usize) {
+        let last = count.div_ceil(CHIPS).max(1) - 1;
+        self.sheet = if forward { (self.sheet + 1).min(last) } else { self.sheet.min(last).saturating_sub(1) };
+    }
+
     pub fn enter(&mut self, page: usize, settings: &Settings) {
         let Self { hover, focus, keys, startup, gh, claude, tour, .. } = *self;
         *self = Self { page, hover, focus, keys, startup, gh, claude, tour, ..Default::default() };
@@ -235,6 +266,8 @@ pub struct Facts<'a> {
     /// Cartes dont le dernier relevé n'a pas abouti.
     pub failed: [bool; COUNT],
     pub version: &'a Version,
+    /// Applications qui envoient des notifications ; `None` tant qu'elles ne sont pas lues.
+    pub apps: Option<&'a [App]>,
 }
 
 impl Facts<'_> {
@@ -279,12 +312,8 @@ impl Sheet<'_> {
     }
 
     /// Ligne à interrupteur ; toute la ligne se clique. L'interrupteur est une matrice de points dont le bloc allumé change de côté.
-    fn switch(&mut self, y: f32, logo: Option<Option<usize>>, title: &str, detail: &str, on: bool, action: Action) {
-        if let Some(logo) = logo {
-            self.c.logo(logo, self.left as i32, y as i32 + 14);
-        }
-        let x = self.left + if logo.is_some() { 26.0 } else { 0.0 };
-        self.label(x, y, self.right() - 56.0 - x, title, detail, DIM);
+    fn switch(&mut self, y: f32, title: &str, detail: &str, on: bool, action: Action) {
+        self.label(self.left, y, WIDE - 56.0, title, detail, DIM);
         self.toggle(self.right() - 44.0, y + 11.0, on, self.hot(action));
         self.zone(action, self.left - 8.0, y, WIDE + 16.0, ROW);
     }
@@ -324,11 +353,11 @@ impl Sheet<'_> {
             self.c.rect(x - 2.0, y + 9.0, end + 4.0, 18.0, 0x3a3a40);
         }
         if f.text.is_empty() {
-            self.c.text(hint, x, base, 13.0, Regular, 0x77777f, 0.0, w - 24.0);
+            self.c.text(hint, x + 4.0, base, 13.0, Regular, 0x77777f, 0.0, w - 24.0);
         }
         self.c.text(&f.text, x, base, 13.0, Regular, ON, 0.0, w - 24.0);
-        if active && !f.all {
-            let at = measure(&f.text[..f.caret], 13.0, Regular).min(w - 24.0);
+        if active && self.panel.caret {
+            let at = measure(if f.all { &f.text } else { &f.text[..f.caret] }, 13.0, Regular).min(w - 24.0);
             self.c.rect((x + at).round(), y + 9.0, 2.0, 18.0, HOT);
         }
         self.zone(Action::Field, self.left, y, w, 36.0);
@@ -345,6 +374,40 @@ impl Sheet<'_> {
         self.c.text(NAMES[card], x + 2.0, y + 167.0, 13.0, Semibold, if on { ON } else { DIM }, 0.0, w - 52.0);
         self.toggle(x + w - 44.0, y + 152.0, on, hot);
         self.zone(action, x - 6.0, y - 4.0, w + 12.0, 182.0);
+    }
+
+    /// Une application, allumée ou éteinte d'un clic.
+    fn chip(&mut self, x: f32, y: f32, w: f32, app: &App, on: bool, action: Action) {
+        let hot = self.hot(action);
+        self.c.pill(x, y, w, 34.0, 9.0, if on && hot { HOVER } else { RAISED });
+        if !on {
+            self.c.pill(x + 1.0, y + 1.0, w - 2.0, 32.0, 8.0, if hot { 0x131315 } else { INK });
+        }
+        let color = if on { ON } else { DIM };
+        self.c.logo(&app.logo, x as i32 + 11, y as i32 + 9, color);
+        self.c.text(&app.name, x + 36.0, y + if app.blocked { 15.0 } else { 21.5 }, 12.5, Regular, color, 0.0, w - 62.0);
+        if app.blocked {
+            self.c.text("Coupée dans Windows", x + 36.0, y + 27.5, 10.0, Regular, DIM, 0.0, w - 42.0);
+        } else {
+            self.block(x + w - 22.0, y + 12.0, on);
+        }
+        self.zone(action, x, y, w, 34.0);
+    }
+
+    /// Neuf points, allumés ou éteints.
+    fn block(&mut self, x: f32, y: f32, on: bool) {
+        let (r, color) = if on { (2.1, ON) } else { (0.8, 0x5a5a62) };
+        for i in 0..9 {
+            self.c.disc(x + (i % 3) as f32 * 5.0, y + (i / 3) as f32 * 5.0, r, color);
+        }
+    }
+
+    /// Petite flèche en points, centrée.
+    fn arrow(&mut self, x: f32, y: f32, forward: bool, color: u32) {
+        for i in -2..=2i32 {
+            let d = i.abs() as f32 * 3.0 - 3.0;
+            self.c.disc(if forward { x - d } else { x + d }, y + i as f32 * 3.0, 1.3, color);
+        }
     }
 
     /// Texte centré de la présentation.
@@ -421,7 +484,7 @@ fn page(s: &mut Sheet, facts: &Facts) {
             NOTIFICATIONS => "Se cache quand il n’y a rien de nouveau",
             _ => "",
         };
-        s.switch(ROWS, None, "Afficher sur le bureau", detail, !facts.settings.hidden[page], Action::Show(page));
+        s.switch(ROWS, "Afficher sur le bureau", detail, !facts.settings.hidden[page], Action::Show(page));
         s.rule(ROWS + ROW);
     }
     let below = ROWS + ROW;
@@ -440,7 +503,7 @@ fn page(s: &mut Sheet, facts: &Facts) {
             }
         }
         _ => {
-            s.switch(ROWS, None, "Lancer avec Windows", "", panel.startup, Action::Startup);
+            s.switch(ROWS, "Lancer avec Windows", "", panel.startup, Action::Startup);
             s.rule(below);
             version(s, facts, below);
             s.rule(below + ROW);
@@ -462,9 +525,33 @@ fn setup(s: &mut Sheet, facts: &Facts, card: usize, y: f32) {
             s.label(s.left, y, 260.0, "Lecture bloquée", "Windows refuse l’accès aux notifications", HOT);
             s.button(s.right(), y + 8.0, "Autoriser", true, Action::Access);
         }
-        _ => {
-            for (i, name) in APPS.iter().enumerate() {
-                s.switch(y + i as f32 * ROW, Some((i < 3).then_some(i)), name, "", !facts.settings.muted[i], Action::App(i));
+        _ => apps(s, facts, y + 8.0),
+    }
+}
+
+/// Les applications qui envoient des notifications sur ce PC, chacune avec son interrupteur.
+fn apps(s: &mut Sheet, facts: &Facts, y: f32) {
+    let Some(apps) = facts.apps else { return s.notes(y + 20.0, &[("Lecture des applications…", false)]) };
+    if apps.is_empty() {
+        return s.notes(y + 20.0, &[("Aucune application n’a encore envoyé de notification.", false), ("Elles s’ajouteront ici toutes seules.", false)]);
+    }
+    let pages = apps.len().div_ceil(CHIPS);
+    let page = s.panel.sheet.min(pages - 1);
+    let w = (WIDE - 8.0) / 2.0;
+    for (i, app) in apps.iter().enumerate().skip(page * CHIPS).take(CHIPS) {
+        let cell = i - page * CHIPS;
+        s.chip(s.left + (cell % 2) as f32 * (w + 8.0), y + (cell / 2) as f32 * PITCH, w, app, !app.blocked && !facts.settings.muted.contains(&app.name), Action::App(i));
+    }
+    let rows = if pages > 1 { CHIPS / 2 } else { apps.len().div_ceil(2) };
+    let below = y + rows as f32 * PITCH + 12.0;
+    s.c.text("Les nouvelles s’ajoutent ici toutes seules.", s.left, below, 11.5, Regular, DIM, 0.0, WIDE - 90.0);
+    if pages > 1 {
+        s.c.text(&format!("{} / {pages}", page + 1), s.right() - 36.0, below, 11.5, Regular, DIM, 0.5, 60.0);
+        for (x, forward, on) in [(s.right() - 66.0, false, page > 0), (s.right() - 6.0, true, page + 1 < pages)] {
+            let action = Action::Turn(forward);
+            s.arrow(x, below - 4.0, forward, if !on { 0x3a3a40 } else if s.hot(action) { ON } else { DIM });
+            if on {
+                s.zone(action, x - 12.0, below - 16.0, 24.0, 24.0);
             }
         }
     }
@@ -578,7 +665,7 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
             s.center(360.0, 13.0, false, "Le point orange est l’icône de Luciole, près de l’horloge,");
             s.center(380.0, 13.0, false, "parfois derrière la flèche ^. Clique dessus pour tout régler.");
             s.rule(408.0);
-            s.switch(409.0, None, "Lancer avec Windows", "", s.panel.startup, Action::Startup);
+            s.switch(409.0, "Lancer avec Windows", "", s.panel.startup, Action::Startup);
             s.rule(453.0);
         }
     }
@@ -597,9 +684,7 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
     }
     if at > 0 {
         let color = if s.hot(Action::Back) { ON } else { DIM };
-        for i in -2..=2i32 {
-            s.c.disc(24.0 + i.abs() as f32 * 3.0, 32.0 + i as f32 * 3.0, 1.3, color);
-        }
+        s.arrow(27.0, 32.0, false, color);
         s.zone(Action::Back, 12.0, 16.0, 32.0, 32.0);
     }
     // Une étape pas encore remplie se passe d'un bouton discret, qui laisse la vedette au réglage.
@@ -705,27 +790,36 @@ fn agenda(s: &mut Sheet, facts: &Facts, top: f32) {
         let y = top + i as f32 * 48.0 + 2.0;
         let (linked, refused) = (facts.linked[i], facts.refused(i));
         let state = match () {
+            _ if s.panel.wait == Some(i) => "En attente du lien…",
             _ if refused => "Lien refusé",
             _ if linked => "Relié",
             _ => "Pas relié",
         };
         s.label(s.left, y, 120.0, service, state, if refused { HOT } else { DIM });
-        let left = s.button(s.right(), y + 8.0, if linked && !refused { "Remplacer" } else { "Coller le lien" }, !linked || refused, Action::Paste(i));
+        let waiting = s.panel.wait == Some(i);
+        let title = if waiting { "Annuler" } else if linked && !refused { "Remplacer" } else { "Relier" };
+        let left = s.button(s.right(), y + 8.0, title, !waiting && (!linked || refused), Action::Link(i));
         if linked {
             let sure = s.panel.confirm == Some(i);
             s.button(left - 8.0, y + 8.0, if sure { "Confirmer le retrait" } else { "Retirer" }, false, Action::Remove(i));
-        } else {
-            s.button(left - 8.0, y + 8.0, "Où le trouver ?", false, Action::Where(i));
         }
         s.rule(y + 47.0);
+    }
+    let below = top + 126.0;
+    if let Some(service) = s.panel.wait {
+        let steps = [
+            ["1. À gauche, sous « Paramètres de mes agendas », choisis le tien.", "2. Tout en bas, copie « Adresse secrète au format iCal »."],
+            ["1. Paramètres, Calendrier, Calendriers partagés : publie ton calendrier.", "2. Choisis « Peut afficher tous les détails », puis copie le lien ICS."],
+        ][service];
+        return s.notes(below, &[(steps[0], false), (steps[1], false), ("Dès que tu l’as copié, Luciole s’occupe du reste.", false)]);
     }
     match &s.panel.note {
         Some((trouble, text)) => {
             let (first, second) = crate::draw::wrap(text, 11.5, Regular, WIDE);
-            s.notes(top + 126.0, &[(first, *trouble), (second, *trouble)]);
+            s.notes(below, &[(first, *trouble), (second, *trouble)]);
         }
-        None if facts.linked == [true; 2] && !(0..2).any(|i| facts.refused(i)) => s.notes(top + 126.0, &[("Agendas relus toutes les 15 minutes.", false), ("Un rendez-vous présent dans les deux n’apparaît qu’une fois.", false)]),
-        None => s.notes(top + 126.0, &[("Copie le lien iCal de ton agenda, puis clique sur « Coller le lien ».", false), ("Un rendez-vous présent dans les deux agendas n’apparaît qu’une fois.", false)]),
+        None if facts.linked == [true; 2] && !(0..2).any(|i| facts.refused(i)) => s.notes(below, &[("Agendas relus toutes les 15 minutes.", false), ("Un rendez-vous présent dans les deux n’apparaît qu’une fois.", false)]),
+        None => s.notes(below, &[("« Relier » ouvre la bonne page : tu y copies le lien de ton agenda.", false), ("Un rendez-vous présent dans les deux agendas n’apparaît qu’une fois.", false)]),
     }
 }
 
@@ -775,7 +869,7 @@ mod tests {
     #[test]
     fn pages() {
         let base = Settings { city: Some(city("Nantes", "Loire-Atlantique, France")), ..Default::default() };
-        let odd = Settings { hidden: [true, false, false, false, false, true, false], muted: [false, true, false, true], ..base.clone() };
+        let odd = Settings { hidden: [true, false, false, false, false, true, false], muted: vec!["Slack".into(), "Visual Studio Code".into()], ..base.clone() };
         let (ready, refused) = (Agenda::Ready(Vec::new(), None), Agenda::Ready(Vec::new(), Some("Outlook")));
         let sample = |page: usize| match page {
             CLOCK => Some(cards::clock(&cards::Moment { hour: 16, minute: 5, weekday: 3, day: 23, month: 12 })),
@@ -797,8 +891,10 @@ mod tests {
             }
         };
         let version = Version::Current;
+        let some_app = |name: &str, blocked| App { name: name.into(), logo: crate::draw::Logo::of(name), blocked };
+        let apps: Vec<App> = ["Slack", "Outlook", "WhatsApp", "mail.google.com", "Teams", "Visual Studio Code", "Outil Capture d’écran", "Spotify", "NordVPN", "Discord"].iter().map(|n| some_app(n, *n == "Discord")).collect();
         let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872)).collect();
-        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, settings, card: sample(page), all: &wall, agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
+        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
         for page in 0..=GENERAL {
             let mut p = Panel { startup: true, gh: true, claude: true, ..Default::default() };
             p.enter(page, &base);
@@ -809,15 +905,32 @@ mod tests {
         p.field.set("Saint-Den");
         p.search = Search::Found(vec![city("Saint-Denis", "Réunion"), city("Saint-Denis", "Seine-Saint-Denis, France"), city("Saint-Rémy-en-Bouzemont-Saint-Genest-et-Isson", "Marne, France"), city("Saint-Denis", "Aude, France")]);
         check("page-villes", &p, facts(WEATHER, &base, &ready, [true, true], &[]));
-        p.focus = Some(Action::Field);
+        (p.focus, p.caret) = (Some(Action::Field), true);
         p.search = Search::Waiting;
         check("page-recherche", &p, facts(WEATHER, &base, &ready, [true, true], &[]));
-        let mut p = Panel { page: GITHUB, gh: true, focus: Some(Action::Field), ..Default::default() };
+        let mut p = Panel { page: GITHUB, gh: true, focus: Some(Action::Field), caret: true, ..Default::default() };
+        check("page-champ", &p, facts(GITHUB, &base, &ready, [true, true], &[]));
         p.field.set("octocat");
         p.field.all = true;
         check("page-compte", &p, facts(GITHUB, &base, &ready, [true, true], &[]));
-        let p = Panel { page: AGENDA, confirm: Some(0), focus: Some(Action::Remove(0)), keys: true, hover: Some(Action::Paste(1)), note: Some((true, "Il n’y a pas de lien iCal dans le presse-papiers. Copie d’abord le lien, puis reviens ici.".into())), ..Default::default() };
+        let p = Panel { page: AGENDA, confirm: Some(0), focus: Some(Action::Remove(0)), keys: true, hover: Some(Action::Link(1)), note: Some((true, "Il n’y a pas de lien d’agenda dans le presse-papiers. Une phrase longue passe ainsi sur la deuxième ligne.".into())), ..Default::default() };
         check("page-retrait", &p, facts(AGENDA, &base, &ready, [true, false], &[]));
+        let mut p = Panel { page: WEATHER, ..Default::default() };
+        p.field.set("Niort");
+        p.point(212, false);
+        assert!(p.field.all);
+        for (tour, x) in [(None, 212), (Some(2), 44)] {
+            p.tour = tour;
+            let caret = |p: &mut Panel, x| { p.point(x, true); (p.field.caret, p.field.all) };
+            assert_eq!([caret(&mut p, x), caret(&mut p, x + measure("Ni", 13.0, Regular) as i32), caret(&mut p, x + 300)], [(0, false), (2, false), (5, false)]);
+        }
+        for service in 0..2 {
+            check(&format!("page-attente-{service}"), &Panel { page: AGENDA, wait: Some(service), ..Default::default() }, facts(AGENDA, &base, &ready, [false; 2], &[]));
+        }
+        let p = Panel { page: NOTIFICATIONS, sheet: 1, ..Default::default() };
+        check("page-suite", &p, facts(NOTIFICATIONS, &base, &ready, [true, true], &[]));
+        check("page-muettes", &Panel { page: NOTIFICATIONS, hover: Some(Action::App(5)), ..Default::default() }, facts(NOTIFICATIONS, &odd, &ready, [true, true], &[]));
+        check("page-sans-applications", &p, Facts { apps: Some(&[]), ..facts(NOTIFICATIONS, &base, &ready, [true, true], &[]) });
         for page in [GITHUB, CLAUDE] {
             check(&format!("page-{page}-outil"), &Panel { page, ..Default::default() }, facts(page, &base, &ready, [true, true], &[]));
         }
@@ -849,7 +962,7 @@ mod tests {
     fn clavier() {
         let p = Panel { page: CLOCK, ..Default::default() };
         let s = Settings::default();
-        let facts = Facts { version: &Version::Unknown, settings: &s, card: None, all: &[], agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
         let zones = view(&p, &facts).1;
         let mut at = None;
         let tour: Vec<_> = (0..4).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();

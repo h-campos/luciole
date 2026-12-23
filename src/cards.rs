@@ -1,7 +1,7 @@
 //! Contenu de chaque carte. Aucune dépendance à Windows : ces fonctions se testent hors écran.
 
 use crate::agenda::{self, Event};
-use crate::draw::{Canvas, DIM, HOT, INNER, OFF, ON, Weight::*, measure, wrap};
+use crate::draw::{Canvas, DIM, HOT, INNER, Logo, OFF, ON, Weight::*, measure, wrap};
 use crate::usage::Usage;
 use crate::{AGENDA, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
@@ -264,7 +264,7 @@ pub fn agenda(state: &Agenda, now: i64) -> Canvas {
     }
 
     let message = match state {
-        Agenda::Missing => Some(("Ajoute ton agenda", "Copie son lien iCal, puis clique ici")),
+        Agenda::Missing => Some(("Relie ton agenda", "Clique ici pour commencer")),
         Agenda::Waiting => Some(("Agenda", "en attente du réseau")),
         Agenda::Ready(..) => None,
     };
@@ -286,7 +286,7 @@ pub fn agenda(state: &Agenda, now: i64) -> Canvas {
     };
     header(&mut c, "Agenda", &detail);
     if next.is_empty() {
-        let (title, detail) = if refused.is_some() { ("Agenda illisible", "Copie le bon lien iCal, puis clique ici") } else { ("Rien de prévu", "sur les sept prochains jours") };
+        let (title, detail) = if refused.is_some() { ("Agenda illisible", "Clique ici pour le relier de nouveau") } else { ("Rien de prévu", "sur les sept prochains jours") };
         two_lines(&mut c, 16.0, 70.0, 278.0, title, detail);
     }
     for (i, e) in next.iter().take(2).enumerate() {
@@ -308,7 +308,9 @@ pub fn agenda(state: &Agenda, now: i64) -> Canvas {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Group {
     pub name: String,
-    pub logo: Option<usize>,
+    pub logo: Logo,
+    /// Navigateur par lequel ce site est passé.
+    pub from: Option<String>,
     pub text: String,
     pub ids: Vec<u32>,
     /// Ce qu'on ouvre au clic.
@@ -327,7 +329,7 @@ pub fn notifications(groups: &[Group]) -> Canvas {
     for (i, g) in groups.iter().take(ROWS).enumerate() {
         let top = 39 + i as i32 * 33;
         let w = tag(&mut c, top as f32 + 7.5, &g.ids.len().to_string(), true);
-        c.logo(g.logo, 16, top + 9);
+        c.logo(&g.logo, 16, top + 9, ON);
         two_lines(&mut c, 42.0, top as f32 + 2.5, 242.0 - w, &g.name, &g.text);
     }
     c
@@ -420,7 +422,7 @@ pub fn example(card: usize, now: i64) -> Canvas {
             agenda(&Agenda::Ready(vec![event(-150, 30, "Appel"), event(0, 45, "Point d’équipe"), event(120, 30, "Café avec Léa")], None), now)
         }
         NOTIFICATIONS => {
-            let group = |name: &str, logo, text: &str, n: u32| Group { name: name.into(), logo: Some(logo), text: text.into(), ids: (0..n).collect(), open: String::new() };
+            let group = |name: &str, logo, text: &str, n: u32| Group { name: name.into(), logo: Logo::Known(logo), from: None, text: text.into(), ids: (0..n).collect(), open: String::new() };
             notifications(&[group("Discord", 0, "Théo : tu montes une game ce soir ?", 4), group("Slack", 1, "Léa a posté la maquette dans #produit", 12), group("Teams", 2, "Marc : on décale ?", 1)])
         }
         GITHUB => {
@@ -472,9 +474,9 @@ pub mod tests {
         for (hour, name) in [(3, "nuit"), (9, "matin"), (14, "midi"), (17, "soir"), (23, "fin")] {
             save(&format!("exemple-{name}"), &example(AGENDA, at(0, hour, 52)));
         }
-        let g = |name: &str, logo, text: &str, n: u32| Group { name: name.into(), logo, text: text.into(), ids: (0..n).collect(), open: String::new() };
-        save("notifs", &notifications(&[g("Discord", Some(0), "Théo : tu montes une game ce soir ?", 4), g("Slack", Some(1), "Léa a posté la maquette v3 dans #produit 🎉 et beaucoup de texte", 12), g("Teams", Some(2), "Marc : on décale ?", 1)]));
-        save("notifs-autre", &notifications(&[g("PowerToys", None, "Mise à jour disponible", 1)]));
+        let g = |name: &str, text: &str, n: u32| Group { name: name.into(), logo: Logo::of(name), from: None, text: text.into(), ids: (0..n).collect(), open: String::new() };
+        save("notifs", &notifications(&[g("Discord", "Théo : tu montes une game ce soir ?", 4), g("Slack", "Léa a posté la maquette v3 dans #produit 🎉 et beaucoup de texte", 12), g("Teams", "Marc : on décale ?", 1)]));
+        save("notifs-autre", &notifications(&[g("PowerToys", "Mise à jour disponible", 1)]));
         save("github", &example(GITHUB, 0));
         save("claude", &claude((Some(42), Some(61))));
         save("claude-plein", &claude((Some(100), Some(85))));

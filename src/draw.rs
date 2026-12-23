@@ -22,6 +22,25 @@ static SEMIBOLD: &[u8] = include_bytes!("../assets/geist-600.ttf");
 /// Polices système essayées dans l'ordre quand Geist n'a pas le caractère (cyrillique, japonais, emoji...).
 const FALLBACK: [&str; 6] = ["segoeui.ttf", "seguisym.ttf", "YuGothM.ttc", "msyh.ttc", "malgun.ttf", "seguiemj.ttf"];
 
+/// Logo d'une application, en 15 x 15 points.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub enum Logo {
+    /// Pas de logo connu : un petit carré de points.
+    #[default]
+    Dots,
+    /// Dessiné pour Luciole, dans l'ordre de `LOGOS`.
+    Known(usize),
+    /// Tiré de l'icône de l'application.
+    Icon(std::sync::Arc<[u8; 225]>),
+}
+
+impl Logo {
+    pub fn of(name: &str) -> Self {
+        let name = name.to_lowercase();
+        ["discord", "slack", "teams"].iter().position(|known| name.contains(known)).map_or(Self::Dots, Self::Known)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Weight {
     Regular,
@@ -171,10 +190,15 @@ impl Canvas {
         });
     }
 
-    pub fn logo(&mut self, which: Option<usize>, x: i32, y: i32) {
-        match which {
-            Some(n) => {
-                let dot = |c: i32, r: i32| if (0..15).contains(&c) && (0..15).contains(&r) { LOGOS[n * 225 + (r * 15 + c) as usize] as f32 / 255.0 } else { 0.0 };
+    pub fn logo(&mut self, logo: &Logo, x: i32, y: i32, color: u32) {
+        let mask = match logo {
+            Logo::Known(n) => Some(&LOGOS[n * 225..][..225]),
+            Logo::Icon(mask) => Some(&mask[..]),
+            Logo::Dots => None,
+        };
+        match mask {
+            Some(mask) => {
+                let dot = |c: i32, r: i32| if (0..15).contains(&c) && (0..15).contains(&r) { mask[(r * 15 + c) as usize] as f32 / 255.0 } else { 0.0 };
                 let (k, side) = (self.scale, (15.0 * self.scale).ceil() as i32);
                 let (left, top) = ((x as f32 * k).round() as i32, (y as f32 * k).round() as i32);
                 for i in 0..side * side {
@@ -182,11 +206,11 @@ impl Canvas {
                     let (u, v) = (((i % side) as f32 + 0.5) / k - 0.5, ((i / side) as f32 + 0.5) / k - 0.5);
                     let (c, r, fx, fy) = (u.floor() as i32, v.floor() as i32, u - u.floor(), v - v.floor());
                     let line = |r| dot(c, r) * (1.0 - fx) + dot(c + 1, r) * fx;
-                    self.blend(left + i % side, top + i / side, ON, line(r) * (1.0 - fy) + line(r + 1) * fy);
+                    self.blend(left + i % side, top + i / side, color, line(r) * (1.0 - fy) + line(r + 1) * fy);
                 }
             }
             // Application sans logo connu : un petit carré de points.
-            None => (0..9).for_each(|i| self.disc((x + 3 + i % 3 * 5) as f32 - 0.5, (y + 3 + i / 3 * 5) as f32 - 0.5, 1.6, ON)),
+            None => (0..9).for_each(|i| self.disc((x + 3 + i % 3 * 5) as f32 - 0.5, (y + 3 + i / 3 * 5) as f32 - 0.5, 1.6, color)),
         }
     }
 

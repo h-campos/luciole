@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 1.4.0
+
+- **Agendas** : un seul bouton, « Relier ». Il ouvre la bonne page, et Luciole attrape le lien de ton agenda dès que tu l’as copié.
+- **Notifications** : la page montre maintenant les applications de ton PC, avec leur icône, et chacune s’éteint d’un clic. Les nouvelles s’ajoutent toutes seules. Celles que Windows bloque sont signalées.
+- **Champs de texte** : un curseur rouge clignote là où tu écris.
+
 ## 1.3.0
 
 - **Choix des modules** : la présentation montre maintenant les vraies cartes, en taille réelle. Celles qui n'ont pas encore tes informations sont remplies d'un exemple.

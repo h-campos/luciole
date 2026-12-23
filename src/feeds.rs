@@ -18,6 +18,8 @@ use windows::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTim
 use windows::core::{HSTRING, Result, h};
 
 use crate::agenda;
+use crate::apps::{self, Names};
+use crate::draw::Logo;
 use crate::cards::{Agenda, GitHub, Group, Sky, WEEKS, Weather};
 use crate::origin::Store;
 use crate::settings::{City, Settings};
@@ -34,6 +36,8 @@ pub enum Ask {
     Refresh(usize),
     Settings(Settings),
     Notifications,
+    /// Applications à proposer dans les paramètres.
+    Apps,
     /// Retire des notifications du centre de Windows, comme un clic dessus.
     Dismiss(Vec<u32>),
 }
@@ -63,6 +67,7 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
     let off = |s: &Settings, card: usize| s.hidden.get(card) == Some(&true) || card == WEATHER && s.city.is_none();
     let listen = || UserNotificationListener::Current().ok().filter(|l| l.RequestAccessAsync().and_then(|op| op.join()).is_ok_and(|a| a == Access::Allowed));
     let mut listener = None;
+    let names = RefCell::new(Names::default());
     let notifications = |listener: &mut Option<UserNotificationListener>, settings: &Settings| {
         if settings.hidden[NOTIFICATIONS] {
             return;
@@ -71,9 +76,9 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
         if listener.is_none() {
             *listener = listen();
         }
-        publish(match listener.as_ref().and_then(|l| read_notifications(l).ok()) {
+        publish(match listener.as_ref().and_then(|l| read_notifications(l, &mut names.borrow_mut()).ok()) {
             Some(mut groups) => {
-                groups.retain(|g| !settings.muted[g.logo.unwrap_or(settings.muted.len() - 1)]);
+                groups.retain(|g| !settings.muted.iter().any(|m| *m == g.name || Some(m) == g.from.as_ref()));
                 News::Notifications(groups)
             }
             None => News::Failed(NOTIFICATIONS),
@@ -106,6 +111,7 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
                 notifications(&mut listener, &settings);
             }
             Ok(Ask::Notifications) => notifications(&mut listener, &settings),
+            Ok(Ask::Apps) => publish(News::Apps(names.borrow_mut().list())),
             Ok(Ask::Dismiss(ids)) => {
                 if let Some(l) = &listener {
                     ids.iter().for_each(|id| _ = l.RemoveNotification(*id));
@@ -423,45 +429,55 @@ pub fn journal() -> PathBuf {
     data_dir().with_file_name("Microsoft").join("Windows\\Notifications\\wpndatabase.db-wal")
 }
 
-fn read_notifications(listener: &UserNotificationListener) -> Result<Vec<Group>> {
+fn read_notifications(listener: &UserNotificationListener, names: &mut Names) -> Result<Vec<Group>> {
     let list = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?;
     let mut items: Vec<(i64, UserNotification)> = list.into_iter().map(|n| (n.CreationTime().map_or(0, |t| t.universal_time), n)).collect();
     items.sort_by_key(|(at, _)| -at);
     let store = OnceCell::new(); // ouverte seulement s'il y a une application inconnue
     let mut groups: Vec<Group> = Vec::new();
     for (_, item) in items {
-        let Ok((name, logo, text, open)) = describe(&item, &store) else { continue };
-        if name == "Luciole" {
+        let Ok(mut new) = describe(&item, &store, names) else { continue };
+        if new.name == "Luciole" {
             continue; // l'annonce de sa propre mise à jour
         }
-        let id = item.Id()?;
-        match groups.iter_mut().find(|g| g.name == name) {
-            Some(g) => g.ids.push(id),
-            None => groups.push(Group { name, logo, text, ids: vec![id], open }),
+        new.ids.push(item.Id()?);
+        match groups.iter_mut().find(|g| g.name == new.name) {
+            Some(g) => g.ids.append(&mut new.ids),
+            None => groups.push(new),
         }
     }
     Ok(groups)
 }
 
 /// Nom, logo, aperçu et cible du clic. Les sites ouverts dans un navigateur sont présentés sous leur propre nom.
-fn describe(item: &UserNotification, store: &OnceCell<Option<Store>>) -> Result<(String, Option<usize>, String, String)> {
+fn describe(item: &UserNotification, store: &OnceCell<Option<Store>>, names: &mut Names) -> Result<Group> {
     let app = item.AppInfo()?;
     let id = app.AppUserModelId()?.to_string_lossy();
-    let name = app.DisplayInfo()?.DisplayName()?.to_string_lossy();
-    let logo = |name: &str| ["discord", "slack", "teams"].iter().position(|known| name.to_lowercase().contains(known));
-    let launch = format!("shell:AppsFolder\\{id}");
-    let (name, logo, open) = match logo(&name) {
-        Some(n) => (name, Some(n), launch),
-        None => match store.get_or_init(|| Store::open(&journal().with_extension("db"))).as_ref().and_then(|s| s.site(item.Id().ok()?)) {
-            Some(site) if site.ends_with("slack.com") => ("Slack".into(), Some(1), "https://app.slack.com/client".into()),
-            Some(site) if site.starts_with("teams.") => ("Teams".into(), Some(2), format!("https://{site}/")),
-            Some(site) => (site.clone(), logo(&site), format!("https://{site}/")),
-            None => (name, None, launch),
-        },
+    let listed = names.get(&id);
+    let unlisted = listed.is_none();
+    let (name, logo) = match listed {
+        Some(found) => found,
+        None => {
+            let name = app.DisplayInfo()?.DisplayName()?.to_string_lossy();
+            (name.clone(), Logo::of(&name))
+        }
     };
+    let site = match logo {
+        Logo::Known(_) => None,
+        _ => store.get_or_init(|| Store::open(&journal().with_extension("db"))).as_ref().and_then(|s| s.site(item.Id().ok()?)),
+    };
+    let (name, logo, open, from) = match site {
+        Some(site) if site.ends_with("slack.com") => ("Slack".into(), Logo::Known(1), "https://app.slack.com/client".into(), Some(name)),
+        Some(site) if site.starts_with("teams.") => ("Teams".into(), Logo::Known(2), format!("https://{site}/"), Some(name)),
+        Some(site) => (site.trim_start_matches("www.").into(), Logo::of(&site), format!("https://{site}/"), Some(name)),
+        None => (name, logo, format!("shell:AppsFolder\\{id}"), None),
+    };
+    if (unlisted || from.is_some()) && name != "Luciole" {
+        apps::remember(&name);
+    }
     let binding = item.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
     let texts = binding.GetTextElements()?.into_iter().filter_map(|t| t.Text().ok()).map(|t| t.to_string_lossy().split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
-    Ok((name, logo, texts.take(2).collect::<Vec<_>>().join(" : "), open))
+    Ok(Group { name, logo, from, text: texts.take(2).collect::<Vec<_>>().join(" : "), ids: Vec::new(), open })
 }
 
 #[cfg(test)]
@@ -557,7 +573,7 @@ mod tests {
     #[ignore]
     fn retrait() {
         let listener = UserNotificationListener::Current().unwrap();
-        let mine = || read_notifications(&listener).unwrap().into_iter().filter(|g| g.text.starts_with("Essai widgets")).collect::<Vec<_>>();
+        let mine = || read_notifications(&listener, &mut Names::default()).unwrap().into_iter().filter(|g| g.text.starts_with("Essai widgets")).collect::<Vec<_>>();
         let before = mine();
         before.iter().for_each(|g| println!("{} {:?} {} | {} | {}", g.name, g.logo, g.ids.len(), g.text, g.open));
         before.iter().flat_map(|g| &g.ids).for_each(|id| listener.RemoveNotification(*id).unwrap());

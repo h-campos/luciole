@@ -21,8 +21,8 @@ Il faut Windows 11 ou Windows 10 en 64 bits. Luciole est testé sur Windows 11.
 | Musique | Pochette, lecture et volume, seulement quand un morceau est lancé | Spotify ou un autre lecteur |
 | Heure | L'heure et la date | Rien |
 | Météo | Le temps qu'il fait et la pluie à venir | Ta ville |
-| Agenda | Tes prochains rendez-vous | Le lien iCal de ton agenda Google ou Outlook |
-| Notifications | Discord, Slack, Teams et les autres, seulement quand il y en a | L'accord de Windows |
+| Agenda | Tes prochains rendez-vous | Ton agenda Google ou Outlook, relié depuis les paramètres |
+| Notifications | Les notifications des applications et des sites que tu choisis, seulement quand il y en a | L'accord de Windows |
 | GitHub | Tes contributions des onze dernières semaines | L'outil [`gh`](https://cli.github.com), connecté à ton compte |
 | Claude | Ton usage de la session et de la semaine | [Claude Code](https://claude.com/claude-code), connecté à ton compte |
 
@@ -44,6 +44,8 @@ Il n'y a ni compte, ni publicité, ni mesure d'audience. Tes réglages et tes li
 - Google ou Outlook, avec le lien d'agenda que tu as donné ;
 - GitHub, pour tes contributions et pour les mises à jour ;
 - Claude, à travers Claude Code, pour ton usage.
+
+Le presse-papiers n'est lu que pour y trouver un lien d'agenda : quand tu cliques sur « Relier » et jusqu'à ce que le lien arrive, au clic sur la carte Agenda et à l'ouverture du menu. Le contenu des notifications n'est jamais enregistré ; Luciole retient seulement le nom des applications et des sites.
 
 ## Pour les développeurs
 

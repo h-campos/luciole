@@ -5,8 +5,6 @@ use crate::{COUNT, data_dir};
 
 /// Nom de chaque carte, dans l'ordre de `LAYOUT` ; sert aussi dans le fichier.
 pub const NAMES: [&str; COUNT] = ["Musique", "Heure", "Météo", "Agenda", "Notifications", "GitHub", "Claude"];
-/// Applications dont on peut taire les notifications, dans l'ordre de leurs logos, puis toutes les autres.
-pub const APPS: [&str; 4] = ["Discord", "Slack", "Teams", "Autres applications"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct City {
@@ -19,7 +17,8 @@ pub struct City {
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Settings {
     pub hidden: [bool; COUNT],
-    pub muted: [bool; APPS.len()],
+    /// Applications et sites dont les notifications ne sont pas montrées, par leur nom.
+    pub muted: Vec<String>,
     /// Aucune tant qu'elle n'est pas choisie.
     pub city: Option<City>,
     /// Compte GitHub à suivre ; vide pour celui qui est connecté.
@@ -48,7 +47,12 @@ impl Settings {
             let named = |name: &str| value.split(',').any(|v| v.trim() == name);
             match key {
                 "cachées" => s.hidden = NAMES.map(named),
-                "muettes" => s.muted = APPS.map(named),
+                "muettes" => {
+                    // Jusqu'à la 1.3, quatre noms fixes séparés par des virgules.
+                    let old = value.split(", ").all(|v| ["Discord", "Slack", "Teams", "Autres applications"].contains(&v));
+                    let names = value.split(if old { ',' } else { '|' }).map(str::trim);
+                    s.muted = names.filter(|v| !v.is_empty() && *v != "Autres applications").map(String::from).collect();
+                }
                 "github" if valid_login(value) => s.github = value.into(),
                 "présentation" => s.welcomed = value == "vue",
                 "annoncée" => s.announced = value.into(),
@@ -74,7 +78,7 @@ impl Settings {
         let city = self.city.as_ref().map_or(String::new(), |c| format!("{:.2} | {:.2} | {} | {}", c.latitude, c.longitude, clean(&c.name), clean(&c.region)));
         let lines = [
             ("cachées", list(&NAMES, &self.hidden)),
-            ("muettes", list(&APPS, &self.muted)),
+            ("muettes", self.muted.iter().map(|m| clean(m)).collect::<Vec<_>>().join(" | ")),
             ("ville", city),
             ("github", self.github.clone()),
             ("présentation", if self.welcomed { "vue" } else { "" }.into()),
@@ -97,7 +101,8 @@ mod tests {
     fn aller_retour() {
         let mut s = Settings::default();
         assert_eq!(Settings::parse(&s.write()), s);
-        (s.hidden[0], s.hidden[6], s.muted[3]) = (true, true, true);
+        (s.hidden[0], s.hidden[6]) = (true, true);
+        s.muted = vec!["Discord".into(), "Machin, Truc & Cie".into()];
         s.city = Some(City { name: "L’Haÿ-les-Roses".into(), region: "Val-de-Marne, France".into(), latitude: 48.78, longitude: 2.33 });
         s.github = "un-compte".into();
         (s.welcomed, s.announced) = (true, "1.2.0".into());
@@ -107,6 +112,7 @@ mod tests {
     #[test]
     fn fichier_abime() {
         assert_eq!(Settings::parse(""), Settings::default());
+        assert_eq!(Settings::parse("muettes = Discord, Teams, Autres applications").muted, ["Discord", "Teams"]);
         assert_eq!(Settings::parse("ville = 95 | 0 | X | Y\nville = a | b\ngithub = pas valide\ncachées = Inconnue\nn’importe quoi"), Settings::default());
         let s = Settings { city: Some(City { name: "a|b\nc".into(), region: String::new(), latitude: 1.0, longitude: 2.0 }), ..Default::default() };
         assert_eq!(Settings::parse(&s.write()).city.unwrap().name, "a b c");
