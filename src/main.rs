@@ -1035,7 +1035,7 @@ impl App {
             (VK_RETURN, Some(Action::Field)) if p.page == GITHUB => return self.act(Action::Apply),
             (VK_RETURN, Some(Action::Field)) => return self.act(Action::City(0)),
             (VK_RETURN | VK_SPACE, Some(action)) if !typing => return self.act(action),
-            (VK_DOWN, Some(Action::Page(n))) if n < panel::GENERAL => self.act(Action::Page(n + 1)),
+            (VK_DOWN, Some(Action::Page(n))) if n < panel::LAST => self.act(Action::Page(n + 1)),
             (VK_UP, Some(Action::Page(n))) if n > 0 => self.act(Action::Page(n - 1)),
             (VK_DOWN | VK_UP, Some(from @ (Action::Field | Action::City(_)))) => {
                 let Search::Found(list) = &p.search else { return };

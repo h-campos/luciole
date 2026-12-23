@@ -21,9 +21,11 @@ const CHIPS: usize = 8;
 const PITCH: f32 = 40.0;
 /// Rang de cette étape.
 pub const MODULES: usize = 1;
-/// Les deux dernières pages, après celles des cartes.
-pub const LAYOUT: usize = COUNT;
-pub const GENERAL: usize = COUNT + 1;
+/// Les pages de l'application, dans l'ordre du menu, après celles des modules.
+pub const GENERAL: usize = COUNT;
+pub const LAYOUT: usize = COUNT + 1;
+const PAGES: [&str; 2] = ["Général", "Disposition"];
+pub const LAST: usize = COUNT + PAGES.len() - 1;
 pub const SERVICES: [&str; 2] = ["Google", "Outlook"];
 
 /// Largeur du contenu, la même dans les deux fenêtres.
@@ -791,7 +793,7 @@ fn entry(s: &mut Sheet, y: f32, title: &str, dot: Option<(f32, u32)>, open: bool
     if let Some((r, color)) = dot {
         s.c.disc(29.0, y + 16.0, r, color);
     }
-    s.c.text(title, if dot.is_some() { 44.0 } else { 25.0 }, y + 20.5, 13.0, Regular, if open || hot { ON } else { DIM }, 0.0, 116.0);
+    s.c.text(title, 44.0, y + 20.5, 13.0, Regular, if open || hot { ON } else { DIM }, 0.0, 116.0);
     s.zone(action, 12.0, y, 154.0, 32.0);
 }
 
@@ -942,21 +944,25 @@ fn desktop(s: &mut Sheet, facts: &Facts) {
     }
 }
 
-/// Colonne de gauche : une ligne par carte. Le point dit si elle est affichée, ou en orange si elle a besoin d'aide.
+/// Colonne de gauche : les modules, puis l'application. Le point dit si la carte est affichée, ou en orange si elle a besoin d'aide.
 fn rail(s: &mut Sheet, facts: &Facts) {
+    const TOP: f32 = 86.0;
+    let below = TOP + COUNT as f32 * 34.0 + 42.0;
+    s.c.text("Modules", 25.0, TOP - 10.0, 11.0, Semibold, 0x77777f, 0.0, 130.0);
+    s.c.text("Application", 25.0, below - 10.0, 11.0, Semibold, 0x77777f, 0.0, 130.0);
     for (card, name) in NAMES.iter().enumerate() {
         let dot = match facts.settings.hidden[card] {
             _ if facts.trouble(card) => (2.6, HOT),
             false => (2.6, ON),
             true => (1.8, 0x4a4a51),
         };
-        entry(s, 60.0 + card as f32 * 34.0, name, Some(dot), s.panel.page == card, Action::Page(card));
+        entry(s, TOP + card as f32 * 34.0, name, Some(dot), s.panel.page == card, Action::Page(card));
     }
-    let y = SETTINGS.1 as f32 - 48.0;
-    entry(s, y - 34.0, "Disposition", None, s.panel.page == LAYOUT, Action::Page(LAYOUT));
-    entry(s, y, "Général", None, s.panel.page == GENERAL, Action::Page(GENERAL));
+    for (i, name) in PAGES.iter().enumerate() {
+        entry(s, below + i as f32 * 34.0, name, None, s.panel.page == COUNT + i, Action::Page(COUNT + i));
+    }
     let update = matches!(facts.version, Version::Ready(_));
-    s.c.text(VERSION, 154.0, y + 20.5, 11.0, Regular, if update { HOT } else { DIM }, 1.0, 60.0);
+    s.c.text(VERSION, 154.0, below + 20.5, 11.0, Regular, if update { HOT } else { DIM }, 1.0, 60.0);
 }
 
 /// Aperçu : la vraie carte sur un bout de bureau, estompée si elle est cachée.
@@ -1188,10 +1194,14 @@ mod tests {
         let apps: Vec<App> = ["Slack", "PowerToys (Preview)", "WhatsApp", "mail.google.com", "Teams", "Visual Studio Code", "Outil Capture d’écran", "Spotify", "NordVPN", "Discord"].iter().map(|n| some_app(n, *n == "Discord")).collect();
         let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872, Layout::default().places[card].wide)).collect();
         let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, seen: [true; COUNT], screen: (1920.0, 1040.0), agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
-        for page in (0..=GENERAL).filter(|p| *p != LAYOUT) {
+        for page in (0..=LAST).filter(|p| *p != LAYOUT) {
             let mut p = Panel { startup: true, gh: true, claude: true, ..Default::default() };
             p.enter(page, &base);
             check(&format!("page-{page}"), &p, facts(page, &base, &ready, [true, true], &[]));
+            // Le menu suit le rang des pages : les flèches du clavier descendent comme l'œil.
+            let mut menu: Vec<Zone> = view(&p, &facts(page, &base, &ready, [true, true], &[])).1.into_iter().filter(|z| matches!(z.action, Action::Page(_))).collect();
+            menu.sort_by(|a, b| a.y.total_cmp(&b.y));
+            assert_eq!(menu.iter().map(|z| z.action).collect::<Vec<_>>(), (0..=LAST).map(Action::Page).collect::<Vec<_>>());
             check(&format!("page-{page}-neuf"), &p, facts(page, &base, &Agenda::Missing, [false; 2], &[]));
             check(&format!("page-{page}-soucis"), &p, facts(page, &odd, &refused, [false, true], &[WEATHER, NOTIFICATIONS, GITHUB, CLAUDE]));
         }

@@ -1,5 +1,9 @@
 # Nouveautés
 
+## 1.8.0
+
+- **Menu mieux rangé** : les paramètres ont maintenant deux sections, « Modules » pour régler chaque carte, et « Application » pour les pages Général et Disposition.
+
 ## 1.7.0
 
 - **Disposition plus grande** : la fenêtre s’agrandit avec ton écran, et les cartes y sont presque deux fois plus grandes.
