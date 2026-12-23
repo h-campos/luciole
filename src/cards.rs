@@ -391,8 +391,8 @@ mod tests {
     use super::*;
 
     fn demo() -> Track {
-        let js = std::fs::read_to_string("../maquettes/cover.js").unwrap();
-        let cover: Vec<u32> = js.split('"').skip(1).step_by(2).map(|h| u32::from_str_radix(h, 16).unwrap()).collect();
+        // Pochette d'exemple : un simple dégradé, du rose au bleu.
+        let cover = (0..COVER_CELLS as u32).map(|i| (255 - i / 41 * 5) << 16 | (90 + i % 41 * 3) << 8 | (150 + i / 41 * 2)).collect();
         Track { title: "Nuit de marbre".into(), artist: "Les Cariatides".into(), cover: Some(cover), playing: true, position: 102_000, at: 1, stamp: 1, duration: 230_000, volume: Some(0.7) }
     }
 
