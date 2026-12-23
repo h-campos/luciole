@@ -101,6 +101,23 @@ impl Canvas {
         self.fill(x, y, x + w, y + h, color, |px, py| rounded(px, py, x, y, w, h, r) <= 0.0);
     }
 
+    /// Contour d'un pixel et demi.
+    pub fn outline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+        self.fill(x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0, color, |px, py| rounded(px, py, x, y, w, h, r).abs() <= 0.75);
+    }
+
+    /// Pose une image par-dessus, plus ou moins estompée.
+    pub fn paste(&mut self, image: &Canvas, x: i32, y: i32, strength: f32) {
+        for (i, &p) in image.px.iter().enumerate() {
+            let (px, py, alpha) = (x + i as i32 % image.w, y + i as i32 / image.w, (p >> 24) as f32 / 255.0);
+            if alpha > 0.0 {
+                // Les couleurs sont prémultipliées : on retrouve la teinte pleine avant de mélanger.
+                let ch = |s: u32| (((p >> s & 255) as f32 / alpha).min(255.0) as u32) << s;
+                self.blend(px, py, ch(16) | ch(8) | ch(0), alpha * strength);
+            }
+        }
+    }
+
     /// Haut-parleur de 14 px dont le coin haut gauche est en (`x`, `y`).
     pub fn speaker(&mut self, x: f32, y: f32, color: u32) {
         self.fill(x, y, x + 14.0, y + 14.0, color, |px, py| {

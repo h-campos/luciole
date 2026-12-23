@@ -8,8 +8,8 @@ Le but premier est de consommer le moins possible : environ 5 Mo de mémoire, un
 
 | Carte | Source |
 |---|---|
-| Météo | Open-Meteo ; la ville se règle en haut de `src/feeds.rs` |
-| Agenda | Liens iCal de Google Agenda et d'Outlook : copier un lien, puis cliquer sur la carte |
+| Météo | Open-Meteo |
+| Agenda | Liens iCal de Google Agenda et d'Outlook |
 | GitHub | L'outil `gh`, déjà connecté |
 | Claude | `claude -p /usage`, qui n'utilise pas de message |
 | Musique | Le lecteur en cours dans Windows, par exemple Spotify |
@@ -17,9 +17,14 @@ Le but premier est de consommer le moins possible : environ 5 Mo de mémoire, un
 
 Les liens d'agenda sont privés. Ils restent sur le PC, dans `%LOCALAPPDATA%\Luciole`, jamais dans ce dépôt.
 
-## Fermer et rouvrir
+## Paramètres, fermer et rouvrir
 
-L'icône de Luciole est près de l'horloge, avec les icônes masquées (`^`) : un clic dessus ouvre son menu, « Quitter Luciole » la ferme. Pour la rouvrir : menu Démarrer, « Luciole ».
+L'icône de Luciole est près de l'horloge, avec les icônes masquées (`^`). Un clic dessus ouvre son menu, le même qu'un clic droit sur une carte :
+
+- « Paramètres » : cartes affichées, ville de la météo, liens d'agenda, compte GitHub, applications dont on veut les notifications, lancement avec Windows ;
+- « Quitter Luciole ». Pour la rouvrir : menu Démarrer, « Luciole ».
+
+Une carte cachée ne coûte rien : ses informations ne sont plus relevées. La fenêtre des paramètres se dessine seulement quand elle est ouverte ; son contenu est dans `src/panel.rs`, les choix enregistrés dans `src/settings.rs`.
 
 ## Compiler et installer
 

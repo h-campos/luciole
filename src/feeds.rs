@@ -20,18 +20,18 @@ use windows::core::{HSTRING, Result, h};
 use crate::agenda;
 use crate::cards::{Agenda, GitHub, Group, Sky, WEEKS, Weather};
 use crate::origin::Store;
-use crate::{News, data_dir, http, local_minutes, usage};
+use crate::settings::{City, Settings};
+use crate::{AGENDA, CLAUDE, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, usage};
 
-/// Bressuire.
-const LATITUDE: &str = "46.84";
-const LONGITUDE: &str = "-0.49";
 /// Sans console, et après tout le reste.
 const QUIET: u32 = 0x0800_0000 | 0x0000_4000; // CREATE_NO_WINDOW, BELOW_NORMAL_PRIORITY_CLASS
 
 pub enum Ask {
     /// Tout relire, par exemple au réveil du PC.
     Everything,
-    Agenda,
+    /// Relire une seule carte.
+    Refresh(usize),
+    Settings(Settings),
     Notifications,
     /// Retire des notifications du centre de Windows, comme un clic dessus.
     Dismiss(Vec<u32>),
@@ -39,58 +39,76 @@ pub enum Ask {
 
 /// Un relevé périodique. En cas d'échec on réessaie vite, puis de moins en moins souvent.
 struct Task {
-    run: Box<dyn FnMut() -> Option<News>>,
+    card: usize,
+    run: Box<dyn FnMut(&Settings) -> Option<News>>,
     every: u64,
     due: Instant,
     failures: u32,
 }
 
-pub fn start(publish: impl Fn(News) + Send + 'static) -> Sender<Ask> {
+pub fn start(settings: Settings, publish: impl Fn(News) + Send + 'static) -> Sender<Ask> {
     let (tx, rx) = channel();
-    std::thread::Builder::new().stack_size(256 * 1024).spawn(move || run(rx, publish)).expect("fil des relevés");
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(move || run(rx, settings, publish)).expect("fil des relevés");
     tx
 }
 
-fn run(rx: Receiver<Ask>, publish: impl Fn(News)) {
+fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
     unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
     let now = Instant::now();
-    let task = |run, every: u64, wait| Task { run, every: every * 60, due: now + Duration::from_secs(wait), failures: 0 };
+    let task = |card, run, every: u64, wait| Task { card, run, every: every * 60, due: now + Duration::from_secs(wait), failures: 0 };
     // Les deux derniers lancent un autre programme : ils laissent d'abord Windows finir de démarrer.
-    let mut tasks = [task(read_agenda(), 15, 0), task(Box::new(read_weather), 30, 0), task(Box::new(read_github), 30, 5), task(claude(), 15, 10)];
-    let listener = UserNotificationListener::Current().ok().filter(|l| l.RequestAccessAsync().and_then(|op| op.join()).is_ok_and(|a| a == Access::Allowed));
-    let notifications = || {
-        if let Some(groups) = listener.as_ref().and_then(|l| read_notifications(l).ok()) {
-            publish(News::Notifications(groups));
+    let mut tasks = [task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(CLAUDE, claude(), 15, 10)];
+    let listen = || UserNotificationListener::Current().ok().filter(|l| l.RequestAccessAsync().and_then(|op| op.join()).is_ok_and(|a| a == Access::Allowed));
+    let mut listener = listen();
+    let notifications = |listener: &mut Option<UserNotificationListener>, settings: &Settings| {
+        if settings.hidden[NOTIFICATIONS] {
+            return;
         }
+        // L'accès a pu être donné entre-temps dans les réglages de Windows.
+        if listener.is_none() {
+            *listener = listen();
+        }
+        publish(match listener.as_ref().and_then(|l| read_notifications(l).ok()) {
+            Some(mut groups) => {
+                groups.retain(|g| !settings.muted[g.logo.unwrap_or(settings.muted.len() - 1)]);
+                News::Notifications(groups)
+            }
+            None => News::Failed(NOTIFICATIONS),
+        });
     };
-    notifications();
+    notifications(&mut listener, &settings);
 
     loop {
         for task in &mut tasks {
-            if task.due > Instant::now() {
+            if task.due > Instant::now() || settings.hidden[task.card] {
                 continue;
             }
-            let news = (task.run)();
+            let news = (task.run)(&settings);
             task.failures = if news.is_some() { 0 } else { task.failures + 1 };
             let wait = if task.failures > 0 { (15 << task.failures.min(7)).min(task.every) } else { task.every };
             task.due = Instant::now() + Duration::from_secs(wait);
-            if let Some(news) = news {
-                publish(news);
-            }
+            publish(news.unwrap_or(News::Failed(task.card)));
         }
-        let next = tasks.iter().map(|t| t.due).min().unwrap_or_else(Instant::now);
+        // Une carte cachée ne coûte rien : son relevé attend qu'on la remontre.
+        let next = tasks.iter().filter(|t| !settings.hidden[t.card]).map(|t| t.due).min().unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
         match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(Ask::Everything) => {
                 tasks.iter_mut().for_each(|t| (t.due, t.failures) = (Instant::now(), 0));
-                notifications();
+                notifications(&mut listener, &settings);
             }
-            Ok(Ask::Agenda) => tasks[0].due = Instant::now(),
-            Ok(Ask::Notifications) => notifications(),
+            Ok(Ask::Refresh(card)) => tasks.iter_mut().filter(|t| t.card == card).for_each(|t| (t.due, t.failures) = (Instant::now(), 0)),
+            Ok(Ask::Settings(new)) => {
+                let changed = [(WEATHER, new.city != settings.city), (GITHUB, new.github != settings.github)];
+                tasks.iter_mut().filter(|t| changed.contains(&(t.card, true))).for_each(|t| (t.due, t.failures) = (Instant::now(), 0));
+                settings = new;
+                notifications(&mut listener, &settings);
+            }
+            Ok(Ask::Notifications) => notifications(&mut listener, &settings),
             Ok(Ask::Dismiss(ids)) => {
                 if let Some(l) = &listener {
                     ids.iter().for_each(|id| _ = l.RemoveNotification(*id));
                 }
-                notifications();
+                notifications(&mut listener, &settings);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -117,9 +135,9 @@ pub fn output(mut command: Command) -> Option<Vec<u8>> {
 
 /// Interroge Claude Code seulement s'il a servi depuis la dernière fois, et sinon toutes les deux heures :
 /// l'usage peut aussi venir du site ou d'un autre appareil.
-fn claude() -> Box<dyn FnMut() -> Option<News>> {
+fn claude() -> Box<dyn FnMut(&Settings) -> Option<News>> {
     let (mut seen, mut skipped, mut last) = (None, 0, usage::Usage::default());
-    Box::new(move || {
+    Box::new(move |_| {
         if seen.is_some() && seen == usage::activity() && skipped < 7 {
             skipped += 1;
         } else {
@@ -176,8 +194,25 @@ fn outlook(current: i32, codes: &[i32], hour: i64) -> String {
     }
 }
 
-fn read_weather() -> Option<News> {
-    let path = format!("/v1/forecast?latitude={LATITUDE}&longitude={LONGITUDE}&current=temperature_2m,weather_code,is_day&hourly=weather_code&forecast_hours=18&timezone=auto");
+/// Villes dont le nom ressemble à `name`, les plus grandes d'abord. `None` si le service ne répond pas.
+pub fn cities(name: &str) -> Option<Vec<City>> {
+    let name: String = name.trim().bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let json = fetch_json("geocoding-api.open-meteo.com", &format!("/v1/search?name={name}&count=4&language=fr&format=json"))?;
+    let Ok(list) = json.GetNamedArray(h!("results")) else { return Some(Vec::new()) };
+    let city = |i| {
+        let c = list.GetObjectAt(i).ok()?;
+        let text = |key: &HSTRING| c.GetNamedString(key).ok().map(|s| s.to_string_lossy()).filter(|s| !s.is_empty());
+        let name = text(h!("name"))?;
+        let mut region: Vec<String> = [text(h!("admin2")).or_else(|| text(h!("admin1"))), text(h!("country"))].into_iter().flatten().collect();
+        region.dedup();
+        Some(City { name, region: region.join(", "), latitude: c.GetNamedNumber(h!("latitude")).ok()?, longitude: c.GetNamedNumber(h!("longitude")).ok()? })
+    };
+    Some((0..list.Size().ok()?).filter_map(city).collect())
+}
+
+fn read_weather(settings: &Settings) -> Option<News> {
+    let City { latitude, longitude, .. } = settings.city;
+    let path = format!("/v1/forecast?latitude={latitude:.2}&longitude={longitude:.2}&current=temperature_2m,weather_code,is_day&hourly=weather_code&forecast_hours=18&timezone=auto");
     let json = fetch_json("api.open-meteo.com", &path)?;
     let now = json.GetNamedObject(h!("current")).ok()?;
     let number = |key: &HSTRING| now.GetNamedNumber(key).ok();
@@ -190,13 +225,21 @@ fn read_weather() -> Option<News> {
 }
 
 /// Passe par `gh`, déjà connecté : aucun jeton ne transite par ce programme.
-fn read_github() -> Option<News> {
-    const QUERY: &str = "query={viewer{contributionsCollection{contributionCalendar{weeks{contributionDays{contributionCount contributionLevel weekday}}}}}}";
+fn read_github(settings: &Settings) -> Option<News> {
+    const FIELDS: &str = "login contributionsCollection{contributionCalendar{weeks{contributionDays{contributionCount contributionLevel weekday}}}}";
     let mut gh = Command::new("gh");
-    gh.args(["api", "graphql", "-f", QUERY]);
+    gh.args(["api", "graphql", "-f"]);
+    let who = if settings.github.is_empty() {
+        gh.arg(format!("query={{viewer{{{FIELDS}}}}}"));
+        h!("viewer")
+    } else {
+        gh.arg(format!("query=query($login:String!){{user(login:$login){{{FIELDS}}}}}")).args(["-f", &format!("login={}", settings.github)]);
+        h!("user")
+    };
     let json = JsonObject::Parse(&HSTRING::from(String::from_utf8_lossy(&output(gh)?).as_ref())).ok()?;
-    let mut node = json;
-    for key in [h!("data"), h!("viewer"), h!("contributionsCollection"), h!("contributionCalendar")] {
+    let mut node = json.GetNamedObject(h!("data")).ok()?.GetNamedObject(who).ok()?;
+    let login = node.GetNamedString(h!("login")).ok()?.to_string_lossy();
+    for key in [h!("contributionsCollection"), h!("contributionCalendar")] {
         node = node.GetNamedObject(key).ok()?;
     }
     // GitHub range ses semaines du dimanche au samedi : on remet tout à plat pour les couper au lundi.
@@ -216,7 +259,7 @@ fn read_github() -> Option<News> {
     }
     let &(today, _, weekday) = days.last()?; // 0 = dimanche
     let shown = (WEEKS - 1) * 7 + (weekday + 6) % 7 + 1;
-    Some(News::GitHub(GitHub { levels: days.iter().skip(days.len().saturating_sub(shown)).map(|d| d.1).collect(), today }))
+    Some(News::GitHub(GitHub { levels: days.iter().skip(days.len().saturating_sub(shown)).map(|d| d.1).collect(), today, login }))
 }
 
 /// Service d'un lien iCal, et le lien prêt à lire. Outlook propose deux liens voisins : la page web est ramenée au fichier.
@@ -246,6 +289,14 @@ pub fn save_link(new: (&'static str, String)) -> std::io::Result<()> {
     let mut links = saved_links();
     links.retain(|(service, _)| *service != new.0);
     links.push(new);
+    write_links(links)
+}
+
+pub fn remove_link(service: &str) -> std::io::Result<()> {
+    write_links(saved_links().into_iter().filter(|(s, _)| *s != service).collect())
+}
+
+fn write_links(links: Vec<(&'static str, String)>) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir())?;
     std::fs::write(data_dir().join("agenda.txt"), links.into_iter().map(|(_, link)| link).collect::<Vec<_>>().join("\n"))
 }
@@ -267,9 +318,9 @@ fn read_calendar(link: &str) -> std::result::Result<Vec<agenda::Event>, bool> {
 }
 
 /// Réunit les agendas. Si l'un ne répond pas, son dernier relevé reste affiché.
-fn read_agenda() -> Box<dyn FnMut() -> Option<News>> {
+fn read_agenda() -> Box<dyn FnMut(&Settings) -> Option<News>> {
     let mut known: Vec<(String, Vec<agenda::Event>)> = Vec::new();
-    Box::new(move || {
+    Box::new(move |_| {
         let links = saved_links();
         if links.is_empty() {
             return Some(News::Agenda(Agenda::Missing));
@@ -416,7 +467,7 @@ mod tests {
         let mut size = 0;
         println!("{:?}", http::get("api.open-meteo.com", "/v1/forecast?latitude=46.84&longitude=-0.49&current=temperature_2m", |b| size += b.len()));
         println!("{size} octets");
-        let Some(News::Weather(w)) = read_weather() else { panic!("pas de météo") };
+        let Some(News::Weather(w)) = read_weather(&Settings::default()) else { panic!("pas de météo") };
         println!("{}° {} / {}", w.degrees, w.label, w.next);
         // Calendrier public des jours fériés français, au même format que le lien secret.
         let from = agenda::days(2026, 12, 20) * 1440;
@@ -448,7 +499,7 @@ mod tests {
         let state = |links: &str| {
             std::fs::create_dir_all(data_dir()).unwrap();
             std::fs::write(data_dir().join("agenda.txt"), links).unwrap();
-            read_agenda()()
+            read_agenda()(&Settings::default())
         };
         let good = "https://calendar.google.com/calendar/ical/fr.french%23holiday%40group.v.calendar.google.com/public/basic.ics\n";
         let bad = "https://outlook.office365.com/owa/calendar/0@exemple.fr/0/calendar.html\n";
@@ -478,7 +529,7 @@ mod tests {
             let sum: i64 = timed.iter().map(|e| e.start + e.end).sum();
             println!("{service} : {} événements dont {} à heure fixe, {odd} hors 7 h-20 h, {generic} sans vrai titre, somme {sum}", events.len(), timed.len());
         }
-        match read_agenda()() {
+        match read_agenda()(&Settings::default()) {
             Some(News::Agenda(Agenda::Ready(events, refused))) => println!("{services:?} : {} événements sur 7 jours, refus {refused:?}", events.len()),
             _ => println!("{services:?} : rien à lire"),
         }

@@ -318,6 +318,9 @@ pub fn notifications(groups: &[Group]) -> Canvas {
     let mut c = Canvas::card(310, 148);
     let total: usize = groups.iter().map(|g| g.ids.len()).sum();
     header(&mut c, "Notifications", &format!("{total} en attente"));
+    if groups.is_empty() {
+        two_lines(&mut c, 16.0, 70.0, 278.0, "Rien de nouveau", "Les nouvelles notifications arrivent ici");
+    }
     for (i, g) in groups.iter().take(ROWS).enumerate() {
         let top = 39 + i as i32 * 33;
         let w = tag(&mut c, top as f32 + 7.5, &g.ids.len().to_string(), true);
@@ -335,6 +338,7 @@ pub struct GitHub {
     /// Niveaux 0 à 4, du lundi le plus ancien à aujourd'hui, par colonnes de sept jours.
     pub levels: Vec<u8>,
     pub today: u32,
+    pub login: String,
 }
 
 pub const WEEKS: usize = 11;
@@ -387,7 +391,7 @@ pub fn claude((session, week): (Option<u32>, Option<u32>)) -> Canvas {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn demo() -> Track {
@@ -396,7 +400,7 @@ mod tests {
         Track { title: "Nuit de marbre".into(), artist: "Les Cariatides".into(), cover: Some(cover), playing: true, position: 102_000, at: 1, stamp: 1, duration: 230_000, volume: Some(0.7) }
     }
 
-    fn save(name: &str, c: &Canvas) {
+    pub fn save(name: &str, c: &Canvas) {
         let mut out = format!("P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", c.w, c.h).into_bytes();
         for p in &c.px {
             let a = p >> 24;
@@ -431,7 +435,7 @@ mod tests {
         save("notifs-autre", &notifications(&[g("PowerToys", None, "Mise à jour disponible", 1)]));
         let mut n = 7u32;
         let levels = (0..WEEKS * 7 - 4).map(|_| { n = n.wrapping_mul(1103515245).wrapping_add(12345); (n >> 16) as u8 % 5 }).collect();
-        save("github", &github(Some(&GitHub { levels, today: 31 })));
+        save("github", &github(Some(&GitHub { levels, today: 31, login: String::new() })));
         save("claude", &claude((Some(42), Some(61))));
         save("claude-plein", &claude((Some(100), Some(85))));
         save("claude-rien", &claude((None, None)));
