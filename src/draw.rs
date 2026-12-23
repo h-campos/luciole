@@ -1,5 +1,7 @@
 //! Dessin logiciel des cartes : points, texte et formes simples dans un tampon BGRA prémultiplié.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use ab_glyph::{Font, FontRef, FontVec, Glyph, GlyphId, OutlinedGlyph, Point, PxScale};
 
 pub const ON: u32 = 0xf4f4f5;
@@ -26,10 +28,26 @@ pub enum Weight {
     Semibold,
 }
 
+/// Taille d'affichage choisie dans Windows, en pour cent : 100, 125, 150...
+static SCALE: AtomicU32 = AtomicU32::new(100);
+
+/// Vrai si elle a changé : les images déjà faites ne sont plus à la bonne taille.
+pub fn set_scale(percent: u32) -> bool {
+    SCALE.swap(percent, Relaxed) != percent
+}
+
+pub fn scale() -> f32 {
+    SCALE.load(Relaxed) as f32 / 100.0
+}
+
+/// Tout se dessine dans les dimensions d'un écran à 100 % ; seul le tampon connaît les vrais pixels.
 #[derive(Clone)]
 pub struct Canvas {
     pub w: i32,
-    pub h: i32,
+    scale: f32,
+    /// Dimensions réelles du tampon.
+    pub pw: i32,
+    pub ph: i32,
     pub px: Vec<u32>,
 }
 
@@ -51,31 +69,35 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 impl Canvas {
     /// Une carte vide : fond noir, liseré d'un pixel, coins transparents.
     pub fn card(w: i32, h: i32) -> Self {
-        let mut px = vec![0; (w * h) as usize];
+        let scale = scale();
+        let (pw, ph) = ((w as f32 * scale).round() as i32, (h as f32 * scale).round() as i32);
+        let mut px = vec![0; (pw * ph) as usize];
         for (i, p) in px.iter_mut().enumerate() {
-            let (x, y) = ((i as i32 % w) as f32 + 0.5, (i as i32 / w) as f32 + 0.5);
-            let d = rounded(x, y, 0.0, 0.0, w as f32, h as f32, RADIUS);
+            let (x, y) = ((i as i32 % pw) as f32 + 0.5, (i as i32 / pw) as f32 + 0.5);
+            let d = rounded(x, y, 0.0, 0.0, pw as f32, ph as f32, RADIUS * scale);
             let alpha = (0.5 - d).clamp(0.0, 1.0);
             if alpha > 0.0 {
                 let c = mix(CARD, EDGE, (d + 1.5).clamp(0.0, 1.0));
                 *p = mix(0, c, alpha) | ((alpha * 255.0 + 0.5) as u32) << 24;
             }
         }
-        Self { w, h, px }
+        Self { w, scale, pw, ph, px }
     }
 
+    /// Mélange une couleur dans un vrai pixel.
     fn blend(&mut self, x: i32, y: i32, color: u32, cover: f32) {
-        if cover > 0.0 && x >= 0 && y >= 0 && x < self.w && y < self.h {
-            let p = &mut self.px[(y * self.w + x) as usize];
+        if cover > 0.0 && x >= 0 && y >= 0 && x < self.pw && y < self.ph {
+            let p = &mut self.px[(y * self.pw + x) as usize];
             *p = *p & 0xff00_0000 | mix(*p, color, cover.min(1.0));
         }
     }
 
     /// Remplit toute forme décrite par `inside`, avec 16 échantillons par pixel.
     fn fill(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: u32, inside: impl Fn(f32, f32) -> bool) {
-        for y in y0.floor() as i32..y1.ceil() as i32 {
-            for x in x0.floor() as i32..x1.ceil() as i32 {
-                let hits = (0..16).filter(|i| inside(x as f32 + (i % 4) as f32 / 4.0 + 0.125, y as f32 + (i / 4) as f32 / 4.0 + 0.125)).count();
+        let k = self.scale;
+        for y in (y0 * k).floor() as i32..(y1 * k).ceil() as i32 {
+            for x in (x0 * k).floor() as i32..(x1 * k).ceil() as i32 {
+                let hits = (0..16).filter(|i| inside((x as f32 + (i % 4) as f32 / 4.0 + 0.125) / k, (y as f32 + (i / 4) as f32 / 4.0 + 0.125) / k)).count();
                 self.blend(x, y, color, hits as f32 / 16.0);
             }
         }
@@ -108,8 +130,9 @@ impl Canvas {
 
     /// Pose une image par-dessus, plus ou moins estompée.
     pub fn paste(&mut self, image: &Canvas, x: i32, y: i32, strength: f32) {
+        let (x, y) = ((x as f32 * self.scale).round() as i32, (y as f32 * self.scale).round() as i32);
         for (i, &p) in image.px.iter().enumerate() {
-            let (px, py, alpha) = (x + i as i32 % image.w, y + i as i32 / image.w, (p >> 24) as f32 / 255.0);
+            let (px, py, alpha) = (x + i as i32 % image.pw, y + i as i32 / image.pw, (p >> 24) as f32 / 255.0);
             if alpha > 0.0 {
                 // Les couleurs sont prémultipliées : on retrouve la teinte pleine avant de mélanger.
                 let ch = |s: u32| (((p >> s & 255) as f32 / alpha).min(255.0) as u32) << s;
@@ -132,8 +155,15 @@ impl Canvas {
     pub fn logo(&mut self, which: Option<usize>, x: i32, y: i32) {
         match which {
             Some(n) => {
-                for i in 0..225 {
-                    self.blend(x + i % 15, y + i / 15, ON, LOGOS[n * 225 + i as usize] as f32 / 255.0);
+                let dot = |c: i32, r: i32| if (0..15).contains(&c) && (0..15).contains(&r) { LOGOS[n * 225 + (r * 15 + c) as usize] as f32 / 255.0 } else { 0.0 };
+                let (k, side) = (self.scale, (15.0 * self.scale).ceil() as i32);
+                let (left, top) = ((x as f32 * k).round() as i32, (y as f32 * k).round() as i32);
+                for i in 0..side * side {
+                    // Moyenne des quatre points voisins ; à 100 %, on tombe pile sur l'un d'eux.
+                    let (u, v) = (((i % side) as f32 + 0.5) / k - 0.5, ((i / side) as f32 + 0.5) / k - 0.5);
+                    let (c, r, fx, fy) = (u.floor() as i32, v.floor() as i32, u - u.floor(), v - v.floor());
+                    let line = |r| dot(c, r) * (1.0 - fx) + dot(c + 1, r) * fx;
+                    self.blend(left + i % side, top + i / side, ON, line(r) * (1.0 - fy) + line(r + 1) * fy);
                 }
             }
             // Application sans logo connu : un petit carré de points.
@@ -153,11 +183,16 @@ impl Canvas {
             }
             return;
         };
+        let k = self.scale;
         for (i, &color) in cells.iter().enumerate() {
-            let (cx, cy) = (x + i as i32 % 41 * 3, y + i as i32 / 41 * 3);
-            for (px, py) in [(cx, cy), (cx + 1, cy), (cx, cy + 1), (cx + 1, cy + 1)] {
-                let d = rounded(px as f32 + 0.5, py as f32 + 0.5, x as f32, y as f32, 122.0, 122.0, INNER);
-                self.blend(px, py, color, (0.5 - d).clamp(0.0, 1.0));
+            let (left, top) = ((x + i as i32 % 41 * 3) as f32 * k, (y + i as i32 / 41 * 3) as f32 * k);
+            // Part du pixel `p` couverte par une cellule de deux px qui commence en `from`.
+            let part = |p: i32, from: f32| ((p + 1) as f32).min(from + 2.0 * k) - (p as f32).max(from);
+            for py in top.floor() as i32..(top + 2.0 * k).ceil() as i32 {
+                for px in left.floor() as i32..(left + 2.0 * k).ceil() as i32 {
+                    let d = k * rounded((px as f32 + 0.5) / k, (py as f32 + 0.5) / k, x as f32, y as f32, 122.0, 122.0, INNER);
+                    self.blend(px, py, color, part(px, left) * part(py, top) * (0.5 - d).clamp(0.0, 1.0));
+                }
             }
         }
     }
@@ -207,7 +242,8 @@ impl Canvas {
         }
         let left = x - width * anchor;
         for (font, id, at) in run {
-            let glyph = id.with_scale_and_position(fonts.scale(font, size), Point { x: left + at, y: baseline });
+            let k = self.scale;
+            let glyph = id.with_scale_and_position(fonts.scale(font, size * k), Point { x: (left + at) * k, y: baseline * k });
             if let Some(shape) = fonts.outline(font, glyph) {
                 let b = shape.px_bounds();
                 // Léger renfort : le texte clair sur fond noir paraît sinon plus maigre que dans un navigateur.

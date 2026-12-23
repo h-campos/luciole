@@ -38,8 +38,7 @@ fn save(u: &Usage) {
 }
 
 pub fn read() -> Option<Usage> {
-    let own = home().join(".local\\bin\\claude.exe");
-    let mut command = Command::new(if own.is_file() { own } else { "claude".into() });
+    let mut command = Command::new(feeds::tool("claude")?);
     // Sans réglages, extensions ni outils : seulement la réponse à /usage, et aucune trace dans l'historique.
     command.args(["-p", "/usage", "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config", "--tools", ""]).current_dir(home());
     let usage = parse(&String::from_utf8_lossy(&feeds::output(command)?), local_minutes())?;

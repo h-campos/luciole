@@ -1,0 +1,52 @@
+# À chaque envoi sur main : tests, et si le numéro de version de Cargo.toml est nouveau,
+# fabrication de Luciole.exe et publication avec les notes de NOUVEAUTES.md.
+name: Version
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version
+
+env:
+  RUST: 1.100.1-x86_64-pc-windows-gnullvm
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Préparer Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --no-self-update
+          tzutil //s "Romance Standard Time" # les tests d'agenda comptent en heure française
+
+      - name: Tester
+        run: cargo "+$RUST" test --locked
+
+      - name: Publier si la version est nouvelle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if gh release view "v$v" > /dev/null 2>&1; then
+            echo "La version $v est déjà publiée."
+            exit 0
+          fi
+          awk -v v="## $v" '$0 == v { on = 1; next } /^## / { on = 0 } on' NOUVEAUTES.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "NOUVEAUTES.md ne dit rien de la version $v."; exit 1; }
+          cargo "+$RUST" build --release --locked
+          cp target/release/luciole.exe Luciole.exe
+          gh release create "v$v" Luciole.exe --title "Luciole $v" --notes-file notes.md --target "$GITHUB_SHA"

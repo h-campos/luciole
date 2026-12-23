@@ -11,6 +11,8 @@ mod media;
 mod origin;
 mod panel;
 mod settings;
+mod setup;
+mod update;
 mod usage;
 
 use std::cell::RefCell;
@@ -28,7 +30,7 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -38,7 +40,7 @@ use cards::{Agenda, GitHub, Group, Hit, Moment, Track, Weather};
 use draw::Canvas;
 use feeds::Ask;
 use media::Event;
-use panel::{Action, Facts, Move, Panel, Search, Zone};
+use panel::{Action, Facts, GENERAL, Move, Panel, Search, Version, Zone};
 use settings::{City, Settings};
 use usage::Usage;
 
@@ -65,6 +67,8 @@ const TICK_WATCH: usize = 3;
 const TICK_SEARCH: usize = 4;
 const WM_NEWS: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
+/// Relancer Luciole alors qu'elle tourne ouvre ses paramètres.
+const WM_OPEN: u32 = WM_APP + 3;
 const WM_MOUSELEAVE: u32 = 0x02a3;
 const CLASS: PCWSTR = w!("Luciole-carte");
 const HUB: PCWSTR = w!("Luciole-hub");
@@ -82,6 +86,10 @@ enum News {
     Failed(usize),
     /// Villes trouvées pour ce texte.
     Cities(String, Option<Vec<City>>),
+    /// Version plus récente publiée, s'il y en a une.
+    Update(Option<update::Update>),
+    /// La mise à jour n'a pas pu s'installer.
+    Broken(&'static str),
 }
 
 /// La fenêtre des paramètres, tant qu'elle est ouverte.
@@ -119,17 +127,33 @@ struct App {
     settings: Settings,
     failed: [bool; COUNT],
     panel: Option<Open>,
+    update: Option<update::Update>,
+    version: Version,
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
 static INBOX: Mutex<Vec<News>> = Mutex::new(Vec::new());
 
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let asked = |name: &str| args.iter().any(|a| a == name);
     unsafe {
-        if FindWindowW(HUB, None).is_ok() {
-            return Ok(()); // déjà lancé
-        }
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if asked("--desinstaller") {
+            setup::uninstall(asked("--silencieux"));
+            return Ok(());
+        }
+        // `--ici` : l'essayer sans l'installer.
+        if !setup::at_home() && !asked("--ici") {
+            setup::install(asked("--silencieux"));
+            return Ok(());
+        }
+        if let Ok(hub) = FindWindowW(HUB, None) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hub, Some(&mut pid));
+            _ = AllowSetForegroundWindow(pid);
+            return PostMessageW(Some(hub), WM_OPEN, WPARAM(0), LPARAM(0));
+        }
         be_quiet();
 
         let instance = GetModuleHandleW(None)?;
@@ -140,7 +164,13 @@ fn main() -> Result<()> {
         // Fenêtre invisible qui reçoit minuteurs et annonces système ; elle survit à un redémarrage de l'Explorateur.
         let hub = CreateWindowExW(WS_EX_TOOLWINDOW, HUB, HUB, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?;
         let target = hub.0 as isize;
-        let settings = Settings::load();
+        // Premier lancement : pas de carte qui dépend d'un outil absent de ce PC.
+        let settings = Settings::load().unwrap_or_else(|| {
+            let mut s = Settings::default();
+            (s.hidden[GITHUB], s.hidden[CLAUDE]) = (feeds::tool("gh").is_none(), feeds::tool("claude").is_none());
+            s
+        });
+        let welcomed = settings.welcomed;
         let mut app = App {
             hub,
             cards: create_cards()?,
@@ -162,9 +192,14 @@ fn main() -> Result<()> {
             settings,
             failed: [false; COUNT],
             panel: None,
+            update: None,
+            version: Version::Unknown,
         };
         app.show_all();
         app.watch_or_rest();
+        if !welcomed || asked("--parametres") {
+            app.open_panel(GENERAL);
+        }
         APP.set(Some(app));
 
         let mut msg = MSG::default();
@@ -204,11 +239,27 @@ fn show_tray(hub: HWND) -> bool {
     }
 }
 
+/// Annonce discrète d'une mise à jour ; un clic dessus ouvre la page qui permet de l'installer.
+fn announce(hub: HWND, version: &str) {
+    let mut icon = tray_icon(hub);
+    icon.uFlags = NIF_INFO;
+    icon.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
+    let put = |to: &mut [u16], text: &str| to.iter_mut().zip(text.encode_utf16()).for_each(|(to, c)| *to = c);
+    put(&mut icon.szInfoTitle, &format!("Luciole {version} est disponible"));
+    put(&mut icon.szInfo, "Clique ici pour l’installer.");
+    unsafe { _ = Shell_NotifyIconW(NIM_MODIFY, &icon) };
+}
+
 /// Le menu de Luciole, le même sur les cartes et sur l'icône près de l'horloge.
 fn show_menu(owner: HWND, at: POINT, align: TRACK_POPUP_MENU_FLAGS) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let link = copied_link(owner);
+        let mut version = None;
+        with_app(|a| version = a.update.as_ref().map(|u| u.version.clone()));
+        if let Some(version) = version {
+            _ = AppendMenuW(menu, MF_STRING, 4, &HSTRING::from(format!("Installer la version {version}")));
+        }
         _ = AppendMenuW(menu, MF_STRING, 3, w!("Paramètres"));
         if link.is_some() {
             _ = AppendMenuW(menu, MF_STRING, 2, w!("Utiliser le lien d’agenda copié"));
@@ -218,7 +269,11 @@ fn show_menu(owner: HWND, at: POINT, align: TRACK_POPUP_MENU_FLAGS) {
         match (TrackPopupMenu(menu, TPM_RETURNCMD | align, at.x, at.y, None, owner, None).0, link) {
             (1, _) => PostQuitMessage(0),
             (2, Some(link)) => with_app(|a| a.use_link(link)),
-            (3, _) => with_app(App::open_panel),
+            (3, _) => with_app(|a| a.open_panel(WEATHER)),
+            (4, _) => with_app(|a| {
+                a.open_panel(GENERAL);
+                a.install_update();
+            }),
             _ => {}
         }
         _ = DestroyMenu(menu);
@@ -296,6 +351,19 @@ fn copied_link(owner: HWND) -> Option<(&'static str, String)> {
     feeds::calendar_link(&clipboard(owner)?).filter(|link| !feeds::saved_links().contains(link))
 }
 
+/// Taille d'affichage de l'écran principal, en pour cent.
+fn screen_scale() -> u32 {
+    let (mut x, mut y) = (96, 96);
+    unsafe { _ = GetDpiForMonitor(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    x * 100 / 96
+}
+
+/// Position de la souris dans une fenêtre, ramenée aux dimensions du dessin.
+fn mouse(lp: LPARAM) -> (i32, i32) {
+    let real = |v: i16| (v as f32 / draw::scale()).floor() as i32;
+    (real(lp.0 as i16), real((lp.0 >> 16) as i16))
+}
+
 /// Rangée et abscisse des cartes visibles, sans trou : les petites vont par deux, et une petite seule se cale à droite.
 fn layout(visible: [bool; COUNT]) -> [Option<(i32, i32)>; COUNT] {
     let mut places = [None; COUNT];
@@ -319,8 +387,8 @@ fn layout(visible: [bool; COUNT]) -> [Option<(i32, i32)>; COUNT] {
 /// Remet une image à Windows, qui la conserve : aucun tampon ne reste de notre côté.
 fn present(window: HWND, image: &Canvas) {
     unsafe {
-        let size = SIZE { cx: image.w, cy: image.h };
-        let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: image.w, biHeight: -image.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let size = SIZE { cx: image.pw, cy: image.ph };
+        let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: image.pw, biHeight: -image.ph, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
         let Ok(bitmap) = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) else { return };
         std::ptr::copy_nonoverlapping(image.px.as_ptr(), bits as *mut u32, image.px.len());
@@ -336,6 +404,9 @@ fn present(window: HWND, image: &Canvas) {
 
 impl App {
     fn show_all(&mut self) {
+        if draw::set_scale(screen_scale()) && self.music.is_some() {
+            self.music = self.track.as_ref().map(cards::music_base);
+        }
         self.tick_minute();
         self.tick_second();
         self.percents = cards::usage_now(&self.usage, local_minutes());
@@ -367,7 +438,7 @@ impl App {
                 let t = unsafe { GetLocalTime() };
                 cards::clock(&Moment { hour: t.wHour, minute: t.wMinute, weekday: t.wDayOfWeek, day: t.wDay, month: t.wMonth })
             }
-            WEATHER => cards::weather(self.weather.as_ref()),
+            WEATHER => cards::weather(self.weather.as_ref(), self.settings.city.is_some()),
             AGENDA => cards::agenda(&self.agenda, local_minutes()),
             NOTIFICATIONS => cards::notifications(&self.groups),
             GITHUB => cards::github(self.github.as_ref()),
@@ -390,13 +461,18 @@ impl App {
     }
 
     /// Place les cartes en haut à droite, sans trou pour celles qui sont cachées, tout en bas de la pile de fenêtres.
+    /// Sur un petit écran, celles qui ne tiennent pas en hauteur forment une autre colonne à gauche.
     fn arrange(&self) {
         let mut area = RECT::default();
         unsafe { _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default()) };
         for (window, place) in self.cards.iter().zip(layout(std::array::from_fn(|card| self.visible(card)))) {
             let (row, x) = place.unwrap_or_default();
+            let k = draw::scale();
+            let real = |v: i32| (v as f32 * k).round() as i32;
+            let fit = ((area.bottom - area.top - real(MARGIN)) / real(STEP)).max(1);
+            let (column, row) = (row / fit, row % fit);
             let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | if place.is_some() { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-            unsafe { _ = SetWindowPos(*window, Some(HWND_BOTTOM), area.right - MARGIN - COLUMN + x, area.top + MARGIN + row * STEP, 0, 0, flags) };
+            unsafe { _ = SetWindowPos(*window, Some(HWND_BOTTOM), area.right - real((column + 1) * (MARGIN + COLUMN) - x), area.top + real(MARGIN + row * STEP), 0, 0, flags) };
         }
     }
 
@@ -466,7 +542,25 @@ impl App {
         }
         match news {
             News::Failed(card) => {
-                self.failed[card] = true;
+                match self.failed.get_mut(card) {
+                    Some(failed) => *failed = true,
+                    None if self.version == Version::Checking => self.version = Version::Broken("GitHub ne répond pas"),
+                    None => {}
+                }
+                self.draw_panel();
+            }
+            News::Update(found) => {
+                self.version = found.as_ref().map_or(Version::Current, |u| Version::Ready(u.version.clone()));
+                if let Some(u) = found.as_ref().filter(|u| u.version != self.settings.announced) {
+                    self.settings.announced = u.version.clone();
+                    _ = self.settings.save();
+                    announce(self.hub, &u.version);
+                }
+                self.update = found;
+                self.draw_panel();
+            }
+            News::Broken(why) => {
+                self.version = Version::Broken(why);
                 self.draw_panel();
             }
             News::Cities(text, found) => {
@@ -564,6 +658,7 @@ impl App {
         match card {
             MUSIC => cards::music_hit(x, y).is_some(),
             NOTIFICATIONS => cards::notification_hit(y).is_some_and(|i| i < self.groups.len()),
+            WEATHER => self.settings.city.is_none(),
             AGENDA | GITHUB | CLAUDE => true,
             _ => false,
         }
@@ -576,11 +671,11 @@ impl App {
                     self.click_music(hit);
                 }
             }
-            // Un nouveau lien dans le presse-papiers passe avant tout ; sinon on ouvre l'agenda, ou la page où copier le lien.
+            WEATHER if self.settings.city.is_none() => self.open_panel(WEATHER),
+            // Un nouveau lien dans le presse-papiers passe avant tout ; sinon on ouvre l'agenda, ou de quoi régler le lien.
             AGENDA => match (copied_link(self.hub), &self.agenda) {
                 (Some(link), _) => self.use_link(link),
-                (None, Agenda::Missing | Agenda::Ready(_, Some("Google"))) => open("https://calendar.google.com/calendar/r/settings"),
-                (None, Agenda::Ready(_, Some(_))) => open("https://outlook.office.com/calendar/"),
+                (None, Agenda::Missing | Agenda::Ready(_, Some(_))) => self.open_panel(AGENDA),
                 (None, _) => open("https://calendar.notion.so/"),
             },
             NOTIFICATIONS => {
@@ -610,19 +705,27 @@ impl App {
 
 /// La fenêtre des paramètres.
 impl App {
-    fn open_panel(&mut self) {
+    /// Ouvre les paramètres à une page, ou la présentation si elle n'a pas encore été vue.
+    fn open_panel(&mut self, page: usize) {
         unsafe {
             if self.panel.is_none() {
                 let mut area = RECT::default();
                 _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default());
-                let (x, y) = ((area.left + area.right - panel::WIDTH) / 2, (area.top + area.bottom - panel::HEIGHT) / 2);
+                let (w, h) = ((panel::WIDTH as f32 * draw::scale()) as i32, (panel::HEIGHT as f32 * draw::scale()) as i32);
+                let (x, y) = ((area.left + area.right - w) / 2, ((area.top + area.bottom - h) / 2).max(area.top));
                 let instance = GetModuleHandleW(None).ok().map(Into::into);
-                let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, w!("Paramètres de Luciole"), WS_POPUP | WS_SYSMENU, x, y, panel::WIDTH, panel::HEIGHT, None, None, instance, None) else { return };
-                let mut state = Panel { startup: settings::startup(), ..Default::default() };
-                state.enter(WEATHER, &self.settings);
+                let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, w!("Paramètres de Luciole"), WS_POPUP | WS_SYSMENU, x, y, w, h, None, None, instance, None) else { return };
+                let state = Panel { startup: setup::startup(), gh: feeds::tool("gh").is_some(), claude: feeds::tool("claude").is_some(), ..Default::default() };
                 self.panel = Some(Open { window, state, zones: Vec::new() });
-                self.draw_panel();
             }
+            if let Some(Open { state, .. }) = &mut self.panel && state.tour.is_none() {
+                if self.settings.welcomed {
+                    state.enter(page, &self.settings);
+                } else {
+                    state.step(0, &self.settings);
+                }
+            }
+            self.draw_panel();
             if let Some(p) = &self.panel {
                 _ = ShowWindow(p.window, SW_SHOW);
                 _ = SetForegroundWindow(p.window);
@@ -633,6 +736,11 @@ impl App {
     fn close_panel(&mut self) {
         if let Some(p) = self.panel.take() {
             unsafe { _ = DestroyWindow(p.window) };
+            // Fermée en route, la présentation ne revient pas d'elle-même : elle se retrouve dans la page Général.
+            if p.state.tour.is_some() && !self.settings.welcomed {
+                self.settings.welcomed = true;
+                _ = self.settings.save();
+            }
         }
     }
 
@@ -647,6 +755,7 @@ impl App {
             linked: panel::SERVICES.map(|service| links.iter().any(|(s, _)| *s == service)),
             login: self.github.as_ref().map(|g| g.login.as_str()),
             failed: self.failed,
+            version: &self.version,
         };
         let (image, zones) = panel::view(&p.state, &facts);
         present(p.window, &image);
@@ -692,7 +801,7 @@ impl App {
                     let city = list.swap_remove(i);
                     p.field.set(&city.name);
                     p.focus = None;
-                    self.change(|s| s.city = city);
+                    self.change(|s| s.city = Some(city));
                 }
             }
             Action::Apply => {
@@ -735,11 +844,43 @@ impl App {
             }
             Action::Access => open("ms-settings:privacy-notifications"),
             Action::Startup => {
-                settings::set_startup(!p.startup);
-                p.startup = settings::startup();
+                setup::set_startup(!p.startup);
+                p.startup = setup::startup();
+            }
+            Action::Tool(card) => open(if card == GITHUB { "https://cli.github.com/" } else { "https://claude.com/product/claude-code" }),
+            Action::Check => {
+                self.version = Version::Checking;
+                _ = self.feeds.send(Ask::Refresh(GENERAL));
+            }
+            Action::Install => self.install_update(),
+            Action::News => open(format!("{}/releases/latest", update::SITE)),
+            Action::Tour => p.step(0, &self.settings),
+            Action::Step(step) => p.step(step, &self.settings),
+            Action::Back => p.step(p.tour.unwrap_or(0).saturating_sub(1), &self.settings),
+            Action::Next => {
+                let at = p.tour.unwrap_or(0) + 1;
+                if at == panel::steps(&self.settings).len() {
+                    return self.close_panel();
+                }
+                p.step(at, &self.settings);
             }
         }
         self.draw_panel();
+    }
+
+    /// Télécharge la nouvelle version puis la lance : elle ferme celle-ci, prend sa place et rouvre les paramètres.
+    fn install_update(&mut self) {
+        let Some(update) = self.update.clone().filter(|_| !matches!(self.version, Version::Loading(_))) else { return };
+        self.version = Version::Loading(update.version.clone());
+        self.draw_panel();
+        let hub = self.hub.0 as isize;
+        std::thread::spawn(move || {
+            let started = update::download(&update).and_then(|file| std::process::Command::new(file).current_dir(data_dir()).spawn().map_err(|_| "Windows a refusé de lancer la mise à jour"));
+            match started {
+                Ok(child) => unsafe { _ = AllowSetForegroundWindow(child.id()) },
+                Err(why) => publish(hub, News::Broken(why)),
+            }
+        });
     }
 
     fn key(&mut self, key: VIRTUAL_KEY, shift: bool) {
@@ -854,6 +995,8 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let news = std::mem::take(&mut *INBOX.lock().unwrap());
             news.into_iter().for_each(|n| a.receive(n));
         }),
+        WM_OPEN => with_app(|a| a.open_panel(GENERAL)),
+        WM_TRAY if lp.0 as u32 & 0xffff == NIN_BALLOONUSERCLICK => with_app(|a| a.open_panel(GENERAL)),
         // Clic droit, clic gauche ou clavier (Entrée, Espace) sur l'icône près de l'horloge.
         WM_TRAY if [WM_CONTEXTMENU, NIN_SELECT, NIN_SELECT | 1].contains(&(lp.0 as u32 & 0xffff)) => {
             show_menu(hwnd, POINT { x: wp.0 as i16 as i32, y: (wp.0 >> 16) as i16 as i32 }, TPM_BOTTOMALIGN)
@@ -881,15 +1024,16 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    let (x, y) = mouse(lp);
     let over = |a: &App, x, y| a.panel.as_ref().and_then(|p| panel::hit(&p.zones, x, y));
     match msg {
         // Le haut de la fenêtre sert à la déplacer, hors du bouton de fermeture.
         WM_NCHITTEST => {
-            let mut at = POINT { x, y };
+            let mut at = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
             unsafe { _ = ScreenToClient(hwnd, &mut at) };
+            let (x, y) = mouse(LPARAM((at.y as i16 as isize) << 16 | (at.x as u16 as isize)));
             let mut free = false;
-            with_app(|a| free = at.y < 56 && over(a, at.x, at.y).is_none());
+            with_app(|a| free = y < 56 && over(a, x, y).is_none());
             return LRESULT(if free { HTCAPTION } else { HTCLIENT } as isize);
         }
         WM_MOUSEMOVE => with_app(|a| {
@@ -924,7 +1068,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 }
 
 unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    let (x, y) = mouse(lp);
     match msg {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN => with_app(|a| {

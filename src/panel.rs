@@ -2,6 +2,7 @@
 
 use crate::cards::Agenda;
 use crate::draw::{Canvas, DIM, HOT, OFF, ON, Weight::*, measure};
+use crate::update::VERSION;
 use crate::settings::{APPS, City, NAMES, Settings};
 use crate::{AGENDA, CLAUDE, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
@@ -16,6 +17,8 @@ const RIGHT: f32 = 576.0;
 const WIDE: f32 = RIGHT - LEFT;
 const ROWS: f32 = 240.0;
 const ROW: f32 = 44.0;
+/// Boutons de la présentation.
+const FOOT: f32 = 444.0;
 const RAISED: u32 = 0x1d1d20;
 const HOVER: u32 = 0x2b2b30;
 const INK: u32 = 0x0a0a0b;
@@ -37,6 +40,42 @@ pub enum Action {
     /// Ouvre la page de Windows qui autorise la lecture des notifications.
     Access,
     Startup,
+    /// Page d'installation de l'outil dont GitHub ou Claude a besoin.
+    Tool(usize),
+    /// Cherche une mise à jour, l'installe, ou montre ce qu'elle change.
+    Check,
+    Install,
+    News,
+    /// Présentation du premier lancement : la revoir, aller à une étape, avancer, reculer.
+    Tour,
+    Step(usize),
+    Next,
+    Back,
+}
+
+/// Où en est Luciole par rapport à la dernière version publiée.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Version {
+    Unknown,
+    Checking,
+    Current,
+    Ready(String),
+    Loading(String),
+    Broken(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step {
+    Welcome,
+    Modules,
+    Setup(usize),
+    Done,
+}
+
+/// Étapes de la présentation : seules les cartes choisies qui ont quelque chose à régler ont la leur.
+pub fn steps(settings: &Settings) -> Vec<Step> {
+    let setup = [WEATHER, AGENDA, NOTIFICATIONS, GITHUB].into_iter().filter(|card| !settings.hidden[*card]).map(Step::Setup);
+    [Step::Welcome, Step::Modules].into_iter().chain(setup).chain([Step::Done]).collect()
 }
 
 pub struct Zone {
@@ -54,7 +93,7 @@ pub fn hit(zones: &[Zone], x: i32, y: i32) -> Option<Action> {
 
 /// Zone suivante au clavier. La liste des pages ne compte que pour un arrêt, les flèches font le reste.
 pub fn next(zones: &[Zone], page: usize, from: Option<Action>, back: bool) -> Option<Action> {
-    let stops: Vec<Action> = zones.iter().map(|z| z.action).filter(|a| !matches!(a, Action::Page(n) if *n != page)).collect();
+    let stops: Vec<Action> = zones.iter().map(|z| z.action).filter(|a| !matches!(a, Action::Page(n) if *n != page) && !matches!(a, Action::Step(_))).collect();
     let at = stops.iter().position(|a| Some(*a) == from);
     let next = match (at, back) {
         (None, false) => 0,
@@ -152,16 +191,30 @@ pub struct Panel {
     /// Réponse à la dernière action ; `true` si c'est un problème.
     pub note: Option<(bool, String)>,
     pub startup: bool,
+    /// Outils présents sur ce PC, dont dépendent les cartes GitHub et Claude.
+    pub gh: bool,
+    pub claude: bool,
+    /// Étape en cours de la présentation, si elle est ouverte.
+    pub tour: Option<usize>,
 }
 
 impl Panel {
     pub fn enter(&mut self, page: usize, settings: &Settings) {
-        *self = Self { page, hover: self.hover, focus: self.focus, keys: self.keys, startup: self.startup, ..Default::default() };
+        let Self { hover, focus, keys, startup, gh, claude, tour, .. } = *self;
+        *self = Self { page, hover, focus, keys, startup, gh, claude, tour, ..Default::default() };
         match page {
-            WEATHER => self.field.set(&settings.city.name),
+            WEATHER => self.field.set(settings.city.as_ref().map_or("", |c| &c.name)),
             GITHUB => self.field.set(&settings.github),
             _ => {}
         }
+    }
+
+    /// Va à une étape de la présentation.
+    pub fn step(&mut self, step: usize, settings: &Settings) {
+        let steps = steps(settings);
+        let step = step.min(steps.len() - 1);
+        self.tour = Some(step);
+        self.enter(if let Step::Setup(card) = steps[step] { card } else { GENERAL }, settings);
     }
 }
 
@@ -176,6 +229,7 @@ pub struct Facts<'a> {
     pub login: Option<&'a str>,
     /// Cartes dont le dernier relevé n'a pas abouti.
     pub failed: [bool; COUNT],
+    pub version: &'a Version,
 }
 
 impl Facts<'_> {
@@ -287,8 +341,31 @@ fn mark(c: &mut Canvas, x: f32, y: f32, step: f32, r: f32) {
 
 pub fn view(panel: &Panel, facts: &Facts) -> (Canvas, Vec<Zone>) {
     let mut s = Sheet { c: Canvas::card(WIDTH, HEIGHT), zones: Vec::new(), panel };
-    rail(&mut s, facts);
-    stage(&mut s, facts);
+    mark(&mut s.c, 25.0, 26.0, 5.0, 1.7);
+    s.c.text("Luciole", 46.0, 36.0, 14.0, Semibold, ON, 0.0, 110.0);
+    for i in 0..(HEIGHT - 48) / 6 {
+        s.c.disc(178.0, 27.0 + i as f32 * 6.0, 0.7, 0x3a3a40);
+    }
+    match panel.tour {
+        Some(step) => tour(&mut s, facts, step),
+        None => page(&mut s, facts),
+    }
+
+    let color = if s.hot(Action::Close) { ON } else { DIM };
+    for i in 0..5 {
+        let d = i as f32 * 3.0;
+        s.c.disc(566.0 + d, 26.0 + d, 1.3, color);
+        s.c.disc(578.0 - d, 26.0 + d, 1.3, color);
+    }
+    s.zone(Action::Close, 556.0, 16.0, 32.0, 32.0);
+    (s.c, s.zones)
+}
+
+/// Une page de paramètres.
+fn page(s: &mut Sheet, facts: &Facts) {
+    rail(s, facts);
+    stage(s, facts);
+    let panel = s.panel;
     let page = panel.page;
     let title = NAMES.get(page).copied().unwrap_or("Général");
     s.c.text(title, LEFT, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
@@ -306,68 +383,165 @@ pub fn view(panel: &Panel, facts: &Facts) -> (Canvas, Vec<Zone>) {
     match page {
         CLOCK => s.notes(below + 28.0, &[("Un point par minute. Le point orange est la minute en cours.", false)]),
         MUSIC => s.notes(below + 28.0, &[("Suit Spotify : titre, pochette, lecture et volume.", false)]),
-        WEATHER => weather(&mut s, facts),
-        AGENDA => agenda(&mut s, facts),
-        NOTIFICATIONS => {
-            if facts.failed[NOTIFICATIONS] {
-                s.label(LEFT, below, 220.0, "Lecture bloquée", "Windows refuse l’accès aux notifications", HOT);
-                s.button(RIGHT, below + 8.0, "Autoriser", true, Action::Access);
-            } else {
-                for (i, name) in APPS.iter().enumerate() {
-                    let y = below + i as f32 * ROW;
-                    s.switch(y, Some((i < 3).then_some(i)), name, "", !facts.settings.muted[i], Action::App(i));
-                }
-            }
+        WEATHER | AGENDA | NOTIFICATIONS | GITHUB => setup(s, facts, page, below),
+        CLAUDE if !panel.claude => {
+            s.label(LEFT, below, 250.0, "Claude Code introuvable", "La carte lit ton usage avec Claude Code", HOT);
+            s.button(RIGHT, below + 8.0, "L’installer", true, Action::Tool(CLAUDE));
         }
-        GITHUB => github(&mut s, facts),
         CLAUDE => {
             s.notes(below + 28.0, &[("Grand anneau : session de 5 heures. Petit anneau : semaine.", false), ("Un anneau devient orange à partir de 80 %.", false)]);
             if facts.failed[CLAUDE] {
-                s.notes(below + 74.0, &[("Claude Code ne répond pas. Vérifie qu’il est installé et connecté.", true)]);
+                s.notes(below + 74.0, &[("Claude Code ne répond pas. Vérifie qu’il est connecté.", true)]);
             }
         }
         _ => {
             s.switch(ROWS, None, "Lancer avec Windows", "", panel.startup, Action::Startup);
-            s.rule(ROWS + ROW);
-            s.notes(below + 28.0, &[("Tes paramètres et tes liens d’agenda restent sur ce PC.", false)]);
+            s.rule(below);
+            version(s, facts, below);
+            s.rule(below + ROW);
+            s.label(LEFT, below + ROW, 220.0, "Présentation", "Choisir et régler les modules pas à pas", DIM);
+            s.button(RIGHT, below + ROW + 8.0, "Revoir", false, Action::Tour);
+            s.rule(below + 2.0 * ROW);
+            s.notes(below + 2.0 * ROW + 28.0, &[("Tes paramètres et tes liens d’agenda restent sur ce PC.", false)]);
         }
     }
+}
 
-    let color = if s.hot(Action::Close) { ON } else { DIM };
-    for i in 0..5 {
-        let d = i as f32 * 3.0;
-        s.c.disc(566.0 + d, 26.0 + d, 1.3, color);
-        s.c.disc(578.0 - d, 26.0 + d, 1.3, color);
+/// Réglages propres à une carte, à partir de la hauteur `y`.
+fn setup(s: &mut Sheet, facts: &Facts, card: usize, y: f32) {
+    match card {
+        WEATHER => weather(s, facts, y),
+        AGENDA => agenda(s, facts, y),
+        GITHUB => github(s, facts, y),
+        _ if facts.failed[NOTIFICATIONS] => {
+            s.label(LEFT, y, 260.0, "Lecture bloquée", "Windows refuse l’accès aux notifications", HOT);
+            s.button(RIGHT, y + 8.0, "Autoriser", true, Action::Access);
+        }
+        _ => {
+            for (i, name) in APPS.iter().enumerate() {
+                s.switch(y + i as f32 * ROW, Some((i < 3).then_some(i)), name, "", !facts.settings.muted[i], Action::App(i));
+            }
+        }
     }
-    s.zone(Action::Close, 556.0, 16.0, 32.0, 32.0);
-    (s.c, s.zones)
+}
+
+fn version(s: &mut Sheet, facts: &Facts, y: f32) {
+    let ready = |v: &str| format!("La version {v} est disponible");
+    let (detail, color) = match facts.version {
+        Version::Unknown => ("Luciole cherche une mise à jour chaque jour".into(), DIM),
+        Version::Checking => ("Recherche…".into(), DIM),
+        Version::Current => ("C’est la dernière version".into(), DIM),
+        Version::Ready(v) => (ready(v), HOT),
+        Version::Loading(v) => (format!("Téléchargement de la version {v}…"), DIM),
+        Version::Broken(why) => ((*why).into(), HOT),
+    };
+    s.label(LEFT, y, 230.0, &format!("Version {VERSION}"), &detail, color);
+    match facts.version {
+        Version::Ready(_) => {
+            let left = s.button(RIGHT, y + 8.0, "Installer", true, Action::Install);
+            s.button(left - 8.0, y + 8.0, "Nouveautés", false, Action::News);
+        }
+        Version::Checking | Version::Loading(_) => {}
+        _ => _ = s.button(RIGHT, y + 8.0, "Rechercher", false, Action::Check),
+    }
+}
+
+/// Ligne de la colonne de gauche, avec son point.
+fn entry(s: &mut Sheet, y: f32, title: &str, dot: Option<(f32, u32)>, open: bool, action: Action) {
+    let hot = s.hot(action);
+    if open || hot {
+        s.c.pill(12.0, y, 154.0, 32.0, 8.0, if open { RAISED } else { 0x131315 });
+    }
+    if let Some((r, color)) = dot {
+        s.c.disc(29.0, y + 16.0, r, color);
+    }
+    s.c.text(title, if dot.is_some() { 44.0 } else { 25.0 }, y + 20.5, 13.0, Regular, if open || hot { ON } else { DIM }, 0.0, 116.0);
+    s.zone(action, 12.0, y, 154.0, 32.0);
+}
+
+/// Présentation du premier lancement, dans la même fenêtre que les paramètres.
+fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
+    let steps = steps(facts.settings);
+    let name = |step: &Step| match step {
+        Step::Welcome => "Bienvenue",
+        Step::Modules => "Modules",
+        Step::Setup(card) => NAMES[*card],
+        Step::Done => "C’est prêt",
+    };
+    for (i, step) in steps.iter().enumerate() {
+        let dot = match i.cmp(&at) {
+            std::cmp::Ordering::Less => (2.6, ON),
+            std::cmp::Ordering::Equal => (2.6, HOT),
+            std::cmp::Ordering::Greater => (1.8, 0x4a4a51),
+        };
+        entry(s, 60.0 + i as f32 * 34.0, name(step), Some(dot), i == at, Action::Step(i));
+    }
+    let Some(step) = steps.get(at) else { return };
+    let title = if *step == Step::Modules { "Choisis tes modules" } else { name(step) };
+    s.c.text(title, LEFT, 37.0, 16.0, Semibold, ON, 0.0, 300.0);
+    if *step != Step::Modules {
+        stage(s, facts);
+    }
+    match step {
+        Step::Welcome => {
+            s.c.text("De petits widgets sur ton bureau", LEFT, 266.0, 15.0, Semibold, ON, 0.0, WIDE);
+            s.notes(292.0, &[
+                ("L’heure, la météo, ton agenda, ta musique : tout se pose derrière", false),
+                ("tes fenêtres et se fait oublier.", false),
+                ("", false),
+                ("Choisis ce qui te sert, puis règle-le. Ça prend une minute.", false),
+            ]);
+        }
+        Step::Modules => {
+            let about = |card: usize| match card {
+                MUSIC => "Spotify : pochette, lecture et volume",
+                CLOCK => "L’heure et la date",
+                WEATHER => "Le temps qu’il fait et la pluie à venir",
+                AGENDA => "Tes rendez-vous Google et Outlook",
+                NOTIFICATIONS => "Discord, Slack, Teams et les autres",
+                GITHUB if !s.panel.gh => "Tes contributions. Demande l’outil gh, absent de ce PC",
+                GITHUB => "Tes contributions des onze dernières semaines",
+                _ if !s.panel.claude => "Ton usage. Demande Claude Code, absent de ce PC",
+                _ => "Ton usage de la session et de la semaine",
+            };
+            for (card, title) in NAMES.iter().enumerate() {
+                s.switch(60.0 + card as f32 * 50.0, None, title, about(card), !facts.settings.hidden[card], Action::Show(card));
+            }
+        }
+        Step::Setup(card) => setup(s, facts, *card, ROWS - 4.0),
+        Step::Done => {
+            s.c.text("Luciole est prête", LEFT, 266.0, 15.0, Semibold, ON, 0.0, WIDE);
+            s.notes(292.0, &[("Son icône est près de l’horloge, avec les icônes masquées (^).", false), ("Clique dessus, puis sur « Paramètres », pour tout changer plus tard.", false)]);
+            s.rule(330.0);
+            s.switch(331.0, None, "Lancer avec Windows", "", s.panel.startup, Action::Startup);
+        }
+    }
+    let next = match step {
+        Step::Welcome => "Commencer",
+        Step::Done => "Terminer",
+        _ => "Suivant",
+    };
+    if at > 0 {
+        let w = (measure("Retour", 12.0, Semibold) + 24.0).ceil();
+        s.button(LEFT + w, FOOT, "Retour", false, Action::Back);
+    }
+    s.button(RIGHT, FOOT, next, true, Action::Next);
 }
 
 /// Colonne de gauche : une ligne par carte. Le point dit si elle est affichée, ou en orange si elle a besoin d'aide.
 fn rail(s: &mut Sheet, facts: &Facts) {
-    mark(&mut s.c, 25.0, 26.0, 5.0, 1.7);
-    s.c.text("Luciole", 46.0, 36.0, 14.0, Semibold, ON, 0.0, 110.0);
-    for i in 0..(HEIGHT - 48) / 6 {
-        s.c.disc(178.0, 27.0 + i as f32 * 6.0, 0.7, 0x3a3a40);
+    for (card, name) in NAMES.iter().enumerate() {
+        let dot = match facts.settings.hidden[card] {
+            _ if facts.trouble(card) => (2.6, HOT),
+            false => (2.6, ON),
+            true => (1.8, 0x4a4a51),
+        };
+        entry(s, 60.0 + card as f32 * 34.0, name, Some(dot), s.panel.page == card, Action::Page(card));
     }
-    for page in 0..=GENERAL {
-        let action = Action::Page(page);
-        let y = if page == GENERAL { HEIGHT as f32 - 48.0 } else { 60.0 + page as f32 * 34.0 };
-        let (open, hot) = (s.panel.page == page, s.hot(action));
-        if open || hot {
-            s.c.pill(12.0, y, 154.0, 32.0, 8.0, if open { RAISED } else { 0x131315 });
-        }
-        if page < COUNT {
-            let (r, color) = match facts.settings.hidden[page] {
-                _ if facts.trouble(page) => (2.6, HOT),
-                false => (2.6, ON),
-                true => (1.8, 0x4a4a51),
-            };
-            s.c.disc(29.0, y + 16.0, r, color);
-        }
-        s.c.text(NAMES.get(page).unwrap_or(&"Général"), if page < COUNT { 44.0 } else { 25.0 }, y + 20.5, 13.0, Regular, if open || hot { ON } else { DIM }, 0.0, 116.0);
-        s.zone(action, 12.0, y, 154.0, 32.0);
-    }
+    let y = HEIGHT as f32 - 48.0;
+    entry(s, y, "Général", None, s.panel.page == GENERAL, Action::Page(GENERAL));
+    let update = matches!(facts.version, Version::Ready(_));
+    s.c.text(VERSION, 154.0, y + 20.5, 11.0, Regular, if update { HOT } else { DIM }, 1.0, 60.0);
 }
 
 /// Aperçu : la vraie carte sur un bout de bureau, estompée si elle est cachée.
@@ -382,19 +556,20 @@ fn stage(s: &mut Sheet, facts: &Facts) {
     }
 }
 
-fn weather(s: &mut Sheet, facts: &Facts) {
-    s.c.text("Ville", LEFT, 305.0, 12.0, Regular, DIM, 0.0, 200.0);
-    s.field(314.0, WIDE, "Cherche une ville");
-    let city = &facts.settings.city;
+fn weather(s: &mut Sheet, facts: &Facts, y: f32) {
+    s.c.text("Ville", LEFT, y + 21.0, 12.0, Regular, DIM, 0.0, 200.0);
+    s.field(y + 30.0, WIDE, "Cherche une ville");
+    let region = facts.settings.city.as_ref().map_or("Écris les premières lettres, puis choisis dans la liste.", |c| &c.region);
+    let (below, list_top) = (y + 88.0, y + 70.0);
     match &s.panel.search {
-        Search::Idle if facts.trouble(WEATHER) => s.notes(372.0, &[("Pas de réponse d’Open-Meteo. Nouvel essai automatique.", true)]),
-        Search::Idle => s.notes(372.0, &[(&city.region, false), ("Prévisions d’Open-Meteo, relues toutes les 30 minutes.", false)]),
-        Search::Waiting => s.notes(372.0, &[("Recherche…", false)]),
-        Search::Failed => s.notes(372.0, &[("Pas de réponse. Vérifie ta connexion à Internet.", true)]),
-        Search::Found(list) if list.is_empty() => s.notes(372.0, &[("Aucune ville trouvée. Écris au moins trois lettres.", false)]),
+        Search::Idle if facts.trouble(WEATHER) => s.notes(below, &[("Pas de réponse d’Open-Meteo. Nouvel essai automatique.", true)]),
+        Search::Idle => s.notes(below, &[(region, false), ("Prévisions d’Open-Meteo, relues toutes les 30 minutes.", false)]),
+        Search::Waiting => s.notes(below, &[("Recherche…", false)]),
+        Search::Failed => s.notes(below, &[("Pas de réponse. Vérifie ta connexion à Internet.", true)]),
+        Search::Found(list) if list.is_empty() => s.notes(below, &[("Aucune ville trouvée. Écris au moins trois lettres.", false)]),
         Search::Found(list) => {
             for (i, city) in list.iter().enumerate() {
-                let (action, y) = (Action::City(i), 354.0 + i as f32 * 30.0);
+                let (action, y) = (Action::City(i), list_top + i as f32 * 30.0);
                 if s.hot(action) || s.panel.focus == Some(action) {
                     s.c.pill(LEFT, y, WIDE, 30.0, 8.0, RAISED);
                 }
@@ -407,9 +582,9 @@ fn weather(s: &mut Sheet, facts: &Facts) {
     }
 }
 
-fn agenda(s: &mut Sheet, facts: &Facts) {
+fn agenda(s: &mut Sheet, facts: &Facts, top: f32) {
     for (i, service) in SERVICES.iter().enumerate() {
-        let y = ROWS + ROW + i as f32 * 48.0 + 2.0;
+        let y = top + i as f32 * 48.0 + 2.0;
         let (linked, refused) = (facts.linked[i], facts.refused(i));
         let state = match () {
             _ if refused => "Lien refusé",
@@ -429,26 +604,33 @@ fn agenda(s: &mut Sheet, facts: &Facts) {
     match &s.panel.note {
         Some((trouble, text)) => {
             let (first, second) = crate::draw::wrap(text, 11.5, Regular, WIDE);
-            s.notes(410.0, &[(first, *trouble), (second, *trouble)]);
+            s.notes(top + 126.0, &[(first, *trouble), (second, *trouble)]);
         }
-        None if facts.linked == [true; 2] && !(0..2).any(|i| facts.refused(i)) => s.notes(410.0, &[("Agendas relus toutes les 15 minutes.", false), ("Un rendez-vous présent dans les deux n’apparaît qu’une fois.", false)]),
-        None => s.notes(410.0, &[("Copie le lien iCal de ton agenda, puis clique sur « Coller le lien ».", false), ("Un rendez-vous présent dans les deux agendas n’apparaît qu’une fois.", false)]),
+        None if facts.linked == [true; 2] && !(0..2).any(|i| facts.refused(i)) => s.notes(top + 126.0, &[("Agendas relus toutes les 15 minutes.", false), ("Un rendez-vous présent dans les deux n’apparaît qu’une fois.", false)]),
+        None => s.notes(top + 126.0, &[("Copie le lien iCal de ton agenda, puis clique sur « Coller le lien ».", false), ("Un rendez-vous présent dans les deux agendas n’apparaît qu’une fois.", false)]),
     }
 }
 
-fn github(s: &mut Sheet, facts: &Facts) {
-    s.c.text("Compte suivi", LEFT, 305.0, 12.0, Regular, DIM, 0.0, 200.0);
+fn github(s: &mut Sheet, facts: &Facts, y: f32) {
+    if !s.panel.gh {
+        s.label(LEFT, y, 250.0, "Outil gh introuvable", "La carte lit GitHub avec l’outil officiel gh", HOT);
+        s.button(RIGHT, y + 8.0, "L’installer", true, Action::Tool(GITHUB));
+        s.notes(y + 72.0, &[("Une fois installé, connecte-le avec la commande « gh auth login »,", false), ("puis rouvre cette fenêtre.", false)]);
+        return;
+    }
+    let below = y + 88.0;
+    s.c.text("Compte suivi", LEFT, y + 21.0, 12.0, Regular, DIM, 0.0, 200.0);
     let changed = s.panel.field.text.trim() != facts.settings.github;
     let mut w = WIDE;
     if changed {
-        w = s.button(RIGHT, 318.0, "Valider", true, Action::Apply) - 8.0 - LEFT;
+        w = s.button(RIGHT, y + 34.0, "Valider", true, Action::Apply) - 8.0 - LEFT;
     }
-    s.field(314.0, w, "Ton compte connecté");
+    s.field(y + 30.0, w, "Ton compte connecté");
     let known = facts.login.map(|l| format!("Contributions de {l}."));
     match &s.panel.note {
-        Some((trouble, text)) => s.notes(372.0, &[(text, *trouble)]),
-        None if facts.trouble(GITHUB) => s.notes(372.0, &[("GitHub ne répond pas pour ce compte.", true), ("Vérifie le nom, ou connecte l’outil gh avec « gh auth login ».", false)]),
-        None => s.notes(372.0, &[(known.as_deref().unwrap_or("En attente de GitHub…"), false), ("Laisse vide pour suivre le compte connecté à l’outil gh.", false)]),
+        Some((trouble, text)) => s.notes(below, &[(text, *trouble)]),
+        None if facts.trouble(GITHUB) => s.notes(below, &[("GitHub ne répond pas pour ce compte.", true), ("Vérifie le nom, ou connecte l’outil gh avec « gh auth login ».", false)]),
+        None => s.notes(below, &[(known.as_deref().unwrap_or("En attente de GitHub…"), false), ("Laisse vide pour suivre le compte connecté à l’outil gh.", false)]),
     }
 }
 
@@ -461,15 +643,25 @@ mod tests {
         City { name: name.into(), region: region.into(), latitude: 0.0, longitude: 0.0 }
     }
 
+    /// Les mêmes images sur un écran réglé à 150 %, ou à `ECHELLE` ; seul, car l'échelle vaut pour tout le programme : `cargo test -- --ignored echelle`.
+    #[test]
+    #[ignore]
+    fn echelle() {
+        crate::draw::set_scale(std::env::var("ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(150));
+        pages();
+        cards::tests::apercus();
+        cards::tests::apercus_flux();
+    }
+
     /// Chaque page, dans ses différents états ; les images vont dans `target/` pour être regardées.
     #[test]
     fn pages() {
-        let base = Settings::default();
+        let base = Settings { city: Some(city("Nantes", "Loire-Atlantique, France")), ..Default::default() };
         let odd = Settings { hidden: [true, false, false, false, false, true, false], muted: [false, true, false, true], ..base.clone() };
         let (ready, refused) = (Agenda::Ready(Vec::new(), None), Agenda::Ready(Vec::new(), Some("Outlook")));
         let sample = |page: usize| match page {
             CLOCK => Some(cards::clock(&cards::Moment { hour: 16, minute: 5, weekday: 3, day: 23, month: 12 })),
-            WEATHER => Some(cards::weather(Some(&cards::Weather { degrees: 7, night: false, sky: cards::Sky::Partly, label: "Éclaircies", next: "pluie à 18 h".into() }))),
+            WEATHER => Some(cards::weather(Some(&cards::Weather { degrees: 7, night: false, sky: cards::Sky::Partly, label: "Éclaircies", next: "pluie à 18 h".into() }), true)),
             AGENDA => Some(cards::agenda(&Agenda::Missing, 0)),
             NOTIFICATIONS => Some(cards::notifications(&[])),
             GITHUB => Some(cards::github(None)),
@@ -486,9 +678,10 @@ mod tests {
                 assert!(zones[..i].iter().all(|b| a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y), "{name} : {:?} chevauche", a.action);
             }
         };
-        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { settings, card: sample(page), agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
+        let version = Version::Current;
+        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, settings, card: sample(page), agenda, linked, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
         for page in 0..=GENERAL {
-            let mut p = Panel { startup: true, ..Default::default() };
+            let mut p = Panel { startup: true, gh: true, claude: true, ..Default::default() };
             p.enter(page, &base);
             check(&format!("page-{page}"), &p, facts(page, &base, &ready, [true, true], &[]));
             check(&format!("page-{page}-soucis"), &p, facts(page, &odd, &refused, [false, true], &[WEATHER, NOTIFICATIONS, GITHUB, CLAUDE]));
@@ -500,25 +693,56 @@ mod tests {
         p.focus = Some(Action::Field);
         p.search = Search::Waiting;
         check("page-recherche", &p, facts(WEATHER, &base, &ready, [true, true], &[]));
-        let mut p = Panel { page: GITHUB, focus: Some(Action::Field), ..Default::default() };
+        let mut p = Panel { page: GITHUB, gh: true, focus: Some(Action::Field), ..Default::default() };
         p.field.set("octocat");
         p.field.all = true;
         check("page-compte", &p, facts(GITHUB, &base, &ready, [true, true], &[]));
         let p = Panel { page: AGENDA, confirm: Some(0), focus: Some(Action::Remove(0)), keys: true, hover: Some(Action::Paste(1)), note: Some((true, "Il n’y a pas de lien iCal dans le presse-papiers. Copie d’abord le lien, puis reviens ici.".into())), ..Default::default() };
         check("page-retrait", &p, facts(AGENDA, &base, &ready, [true, false], &[]));
+        for page in [GITHUB, CLAUDE] {
+            check(&format!("page-{page}-outil"), &Panel { page, ..Default::default() }, facts(page, &base, &ready, [true, true], &[]));
+        }
+        for (name, version) in [("prete", Version::Ready("1.12.0".into())), ("telecharge", Version::Loading("1.12.0".into())), ("echec", Version::Broken("Le téléchargement n’a pas abouti")), ("cherche", Version::Checking)] {
+            check(&format!("version-{name}"), &Panel { page: GENERAL, ..Default::default() }, Facts { version: &version, ..facts(GENERAL, &base, &ready, [true, true], &[]) });
+        }
+        // La présentation, avec tous les outils puis comme sur un PC tout neuf.
+        let empty = Settings::default();
+        for (name, settings, tools) in [("accueil", &base, true), ("neuf", &empty, false)] {
+            for (i, step) in steps(settings).into_iter().enumerate() {
+                let mut p = Panel { startup: true, gh: tools, claude: tools, ..Default::default() };
+                p.step(i, settings);
+                assert_eq!(p.page, if let Step::Setup(card) = step { card } else { GENERAL });
+                check(&format!("{name}-{i}"), &p, facts(p.page, settings, &Agenda::Missing, [false; 2], &[]));
+            }
+        }
+        let mut p = Panel { gh: true, ..Default::default() };
+        p.step(2, &base);
+        p.search = Search::Found(vec![city("Nantes", "Loire-Atlantique, France"); 4]);
+        check("accueil-villes", &p, facts(WEATHER, &base, &ready, [false; 2], &[]));
     }
 
     #[test]
     fn clavier() {
         let p = Panel { page: CLOCK, ..Default::default() };
         let s = Settings::default();
-        let facts = Facts { settings: &s, card: None, agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Unknown, settings: &s, card: None, agenda: &Agenda::Missing, linked: [false; 2], login: None, failed: [false; COUNT] };
         let zones = view(&p, &facts).1;
         let mut at = None;
         let tour: Vec<_> = (0..4).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();
         assert_eq!(tour, [Action::Page(CLOCK), Action::Show(CLOCK), Action::Close, Action::Page(CLOCK)]);
         assert_eq!(next(&zones, CLOCK, Some(Action::Page(CLOCK)), true), Some(Action::Close));
         assert_eq!(next(&zones, CLOCK, Some(Action::City(2)), false), Some(Action::Page(CLOCK)));
+    }
+
+    #[test]
+    fn etapes() {
+        let mut s = Settings::default();
+        assert_eq!(steps(&s).len(), 7);
+        (s.hidden[WEATHER], s.hidden[GITHUB], s.hidden[MUSIC]) = (true, true, true);
+        assert_eq!(steps(&s), [Step::Welcome, Step::Modules, Step::Setup(AGENDA), Step::Setup(NOTIFICATIONS), Step::Done]);
+        let mut p = Panel::default();
+        p.step(99, &s);
+        assert_eq!(p.tour, Some(4));
     }
 
     #[test]

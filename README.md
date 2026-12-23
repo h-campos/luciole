@@ -1,56 +1,67 @@
 # Luciole
 
-De petits widgets posés sur le bureau de Windows 11 : heure et date, météo, agenda, GitHub, Claude, et, seulement quand il y a quelque chose à montrer, musique et notifications.
+De petits widgets posés sur le bureau de Windows : musique, heure, météo, agenda, notifications, GitHub et Claude.
 
-Le but premier est de consommer le moins possible : environ 5 Mo de mémoire, un processeur presque toujours au repos et un programme de moins de 1 Mo.
+![Les cartes de Luciole sur le bureau et le choix des modules](assets/apercu.webp)
 
-## D'où viennent les informations
+## Installer
 
-| Carte | Source |
-|---|---|
-| Météo | Open-Meteo |
-| Agenda | Liens iCal de Google Agenda et d'Outlook |
-| GitHub | L'outil `gh`, déjà connecté |
-| Claude | `claude -p /usage`, qui n'utilise pas de message |
-| Musique | Le lecteur en cours dans Windows, par exemple Spotify |
-| Notifications | Le centre de notifications de Windows |
+1. Télécharge [**Luciole.exe**](https://github.com/h-campos/luciole/releases/latest/download/Luciole.exe).
+2. Lance-le. Il s'installe tout seul, sans droits d'administrateur, et ouvre une courte présentation.
+3. Choisis tes modules et règle-les. Tout reste modifiable ensuite.
 
-Les liens d'agenda sont privés. Ils restent sur le PC, dans `%LOCALAPPDATA%\Luciole`, jamais dans ce dépôt.
+Windows peut afficher « Windows a protégé votre ordinateur », car le programme n'est pas signé. Clique sur « Informations complémentaires », puis sur « Exécuter quand même ».
 
-## Paramètres, fermer et rouvrir
+Il faut Windows 11 ou Windows 10 en 64 bits. Luciole est testé sur Windows 11.
 
-L'icône de Luciole est près de l'horloge, avec les icônes masquées (`^`). Un clic dessus ouvre son menu, le même qu'un clic droit sur une carte :
+## Les modules
 
-- « Paramètres » : cartes affichées, ville de la météo, liens d'agenda, compte GitHub, applications dont on veut les notifications, lancement avec Windows ;
-- « Quitter Luciole ». Pour la rouvrir : menu Démarrer, « Luciole ».
+| Module | Ce qu'il montre | Ce qu'il lui faut |
+|---|---|---|
+| Musique | Pochette, lecture et volume, seulement quand un morceau est lancé | Spotify ou un autre lecteur |
+| Heure | L'heure et la date | Rien |
+| Météo | Le temps qu'il fait et la pluie à venir | Ta ville |
+| Agenda | Tes prochains rendez-vous | Le lien iCal de ton agenda Google ou Outlook |
+| Notifications | Discord, Slack, Teams et les autres, seulement quand il y en a | L'accord de Windows |
+| GitHub | Tes contributions des onze dernières semaines | L'outil [`gh`](https://cli.github.com), connecté à ton compte |
+| Claude | Ton usage de la session et de la semaine | [Claude Code](https://claude.com/claude-code), connecté à ton compte |
 
-Une carte cachée ne coûte rien : ses informations ne sont plus relevées. La fenêtre des paramètres se dessine seulement quand elle est ouverte ; son contenu est dans `src/panel.rs`, les choix enregistrés dans `src/settings.rs`.
+Un module désactivé ne coûte rien : ses informations ne sont plus relevées.
 
-## Compiler et installer
+## Au quotidien
+
+L'icône de Luciole est près de l'horloge, parfois rangée derrière la flèche `^`. Un clic dessus ouvre son menu, le même qu'un clic droit sur une carte : les paramètres, et « Quitter Luciole ». Pour la rouvrir, cherche « Luciole » dans le menu Démarrer.
+
+**Mises à jour.** Luciole regarde une fois par jour si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, page « Général ».
+
+**Désinstaller.** Paramètres de Windows, « Applications installées », « Luciole ». Tout est retiré, réglages et liens d'agenda compris.
+
+## Tes informations
+
+Il n'y a ni compte, ni publicité, ni mesure d'audience. Tes réglages et tes liens d'agenda restent sur ton PC, dans `%LOCALAPPDATA%\Luciole`. Luciole contacte seulement :
+
+- [Open-Meteo](https://open-meteo.com) pour la météo et la recherche de ville ;
+- Google ou Outlook, avec le lien d'agenda que tu as donné ;
+- GitHub, pour tes contributions et pour les mises à jour ;
+- Claude, à travers Claude Code, pour ton usage.
+
+## Pour les développeurs
+
+Luciole est écrit en Rust et dessine ses cartes lui-même, sans navigateur embarqué. Le but premier est de consommer le moins possible : quelques Mo de mémoire, un processeur presque toujours au repos et un programme de moins de 1 Mo.
 
 ```powershell
 cargo build --release
-powershell -ExecutionPolicy Bypass -File outils\installer.ps1
+target\release\luciole.exe --ici
 ```
 
-L'installation se fait dans `%LOCALAPPDATA%\Programs\Luciole`, avec démarrage automatique et un raccourci dans le menu Démarrer. `installer.ps1 -Desinstaller` retire tout, liens d'agenda compris.
+`--ici` lance le programme sans l'installer. Sans cette option, il s'installe dans `%LOCALAPPDATA%\Programs\Luciole`. `--silencieux` installe sans ouvrir de fenêtre, et `--desinstaller` retire tout.
 
-Pour compiler sans Visual Studio, utiliser la version `stable-x86_64-pc-windows-gnullvm` de Rust et ajouter ceci à `~/.cargo/config.toml` :
+Pour compiler sans Visual Studio, prends la version `stable-x86_64-pc-windows-gnullvm` de Rust. Les réglages nécessaires sont déjà dans `.cargo/config.toml`.
 
-```toml
-[target.x86_64-pc-windows-gnullvm]
-linker = "rust-lld"
-rustflags = ["-Clinker-flavor=ld.lld", "-Clink-self-contained=yes"]
-```
+**Tests.** `cargo test` lance les tests courants. Ceux marqués `ignore` utilisent le réseau ou le vrai bureau et se lancent un par un. Attention à `lien` : il remplace les liens d'agenda enregistrés.
 
-## Tests
+**Outils.** `outils/mesure.py` mesure la mémoire et le processeur utilisés, `outils/icone.py` refait l'icône, `outils/toast.ps1` envoie des notifications d'essai.
 
-`cargo test` lance les tests courants. Ceux marqués `ignore` utilisent le réseau ou le vrai bureau et se lancent un par un. Attention à `lien` : il remplace les liens d'agenda enregistrés.
-
-## Outils
-
-- `outils/mesure.py` : mesure la mémoire et le processeur utilisés.
-- `outils/ressources.py` : refait l'icône et la fiche d'identité du programme.
-- `outils/toast.ps1` : envoie des notifications d'essai silencieuses.
+**Publier une version.** Change le numéro dans `Cargo.toml`, ajoute la section correspondante dans `NOUVEAUTES.md`, puis envoie sur `main`. GitHub teste, compile et publie `Luciole.exe`. Les Luciole déjà installées le proposent dans la journée.
 
 La police Geist est fournie sous licence OFL (`assets/geist-OFL.txt`).

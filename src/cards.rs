@@ -145,13 +145,15 @@ pub struct Weather {
     pub next: String,
 }
 
-pub fn weather(w: Option<&Weather>) -> Canvas {
+/// `city` : une ville est choisie.
+pub fn weather(w: Option<&Weather>, city: bool) -> Canvas {
     let mut c = Canvas::card(148, 148);
     let Some(w) = w else {
         (0..171).for_each(|i| c.disc(20.0 + (i % 19) as f32 * 6.0, 14.0 + (i / 19) as f32 * 6.0, 0.7, OFF));
         c.digits("--", 18, 71, 5, 4, OFF);
-        c.text("Météo", 18.0, 122.0, 12.0, Regular, ON, 0.0, 112.0);
-        c.text("en attente du réseau", 18.0, 136.0, 11.0, Regular, DIM, 0.0, 116.0);
+        let (title, detail) = if city { ("Météo", "en attente du réseau") } else { ("Choisis ta ville", "clique ici") };
+        c.text(title, 18.0, 122.0, 12.0, Regular, ON, 0.0, 112.0);
+        c.text(detail, 18.0, 136.0, 11.0, Regular, DIM, 0.0, 116.0);
         return c;
     };
     let wet = matches!(w.sky, Sky::Rain | Sky::Snow | Sky::Storm);
@@ -401,7 +403,7 @@ pub mod tests {
     }
 
     pub fn save(name: &str, c: &Canvas) {
-        let mut out = format!("P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", c.w, c.h).into_bytes();
+        let mut out = format!("P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", c.pw, c.ph).into_bytes();
         for p in &c.px {
             let a = p >> 24;
             let un = |s: u32| if a == 0 { 0 } else { ((p >> s & 255) * 255 / a).min(255) as u8 };
@@ -411,7 +413,7 @@ pub mod tests {
     }
 
     #[test]
-    fn apercus() {
+    pub fn apercus() {
         let t = demo();
         save("horloge", &clock(&Moment { hour: 14, minute: 32, weekday: 2, day: 22, month: 12 }));
         save("musique", &music(&music_base(&t), &t, 1));
@@ -420,7 +422,7 @@ pub mod tests {
     }
 
     #[test]
-    fn apercus_flux() {
+    pub fn apercus_flux() {
         let at = |d: i64, h: i64, m: i64| (agenda::days(2026, 12, 22) + d) * 1440 + h * 60 + m;
         let ev = |s: i64, e: i64, t: &str, all_day| Event { start: s, end: e, title: t.into(), all_day };
         let day = vec![ev(at(0, 0, 0), at(1, 0, 0), "Anniversaire", true), ev(at(0, 9, 30), at(0, 10, 0), "Daily", false), ev(at(0, 11, 0), at(0, 12, 0), "Revue", false), ev(at(0, 15, 0), at(0, 15, 45), "Point produit", false), ev(at(0, 17, 0), at(0, 17, 30), "1:1 avec Léa et un intitulé franchement interminable", false), ev(at(1, 9, 30), at(1, 10, 0), "Daily équipe", false)];
@@ -440,9 +442,9 @@ pub mod tests {
         save("claude-plein", &claude((Some(100), Some(85))));
         save("claude-rien", &claude((None, None)));
         for (i, (sky, night, degrees, label, next)) in [(Sky::Clear, false, 27, "Grand soleil", "pas de pluie prévue"), (Sky::Clear, true, 3, "Ciel clair", "pluie à 5 h"), (Sky::Partly, false, 8, "Éclaircies", "pas de pluie prévue"), (Sky::Cloud, false, 5, "Couvert", "pluie à 18 h"), (Sky::Rain, false, 11, "Pluie", "sec dès 15 h"), (Sky::Snow, false, -12, "Neige", "sec dès 15 h"), (Sky::Storm, false, 19, "Orage", "sec dès 20 h"), (Sky::Fog, false, 0, "Brouillard", "pas de pluie prévue")].into_iter().enumerate() {
-            save(&format!("meteo{i}"), &weather(Some(&Weather { degrees, night, sky, label, next: next.into() })));
+            save(&format!("meteo{i}"), &weather(Some(&Weather { degrees, night, sky, label, next: next.into() }), true));
         }
-        save("meteo8", &weather(None));
+        save("meteo8", &weather(None, true));
     }
 
     #[test]

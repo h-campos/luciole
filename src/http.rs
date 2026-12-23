@@ -32,7 +32,7 @@ fn final_code(request: &Handle) -> Option<u32> {
 /// Télécharge `https://{host}{path}` et passe le corps à `sink` au fil de l'eau. Renvoie le code HTTP.
 pub fn get(host: &str, path: &str, mut sink: impl FnMut(&[u8])) -> Result<u32> {
     unsafe {
-        let session = Handle::new(WinHttpOpen(w!("Luciole/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
+        let session = Handle::new(WinHttpOpen(&HSTRING::from(concat!("Luciole/", env!("CARGO_PKG_VERSION"))), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 20_000)?;
         _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_DECOMPRESSION, Some(&DECOMPRESS_GZIP.to_ne_bytes()));
         let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0))?;

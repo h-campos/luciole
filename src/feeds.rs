@@ -21,7 +21,8 @@ use crate::agenda;
 use crate::cards::{Agenda, GitHub, Group, Sky, WEEKS, Weather};
 use crate::origin::Store;
 use crate::settings::{City, Settings};
-use crate::{AGENDA, CLAUDE, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, usage};
+use crate::panel::GENERAL;
+use crate::{AGENDA, CLAUDE, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, update, usage};
 
 /// Sans console, et après tout le reste.
 const QUIET: u32 = 0x0800_0000 | 0x0000_4000; // CREATE_NO_WINDOW, BELOW_NORMAL_PRIORITY_CLASS
@@ -57,9 +58,11 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
     let now = Instant::now();
     let task = |card, run, every: u64, wait| Task { card, run, every: every * 60, due: now + Duration::from_secs(wait), failures: 0 };
     // Les deux derniers lancent un autre programme : ils laissent d'abord Windows finir de démarrer.
-    let mut tasks = [task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(CLAUDE, claude(), 15, 10)];
+    let mut tasks = [task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(CLAUDE, claude(), 15, 10), task(GENERAL, Box::new(|_| read_update()), 24 * 60, 60)];
+    // Une carte cachée ou sans ville ne coûte rien : son relevé attend.
+    let off = |s: &Settings, card: usize| s.hidden.get(card) == Some(&true) || card == WEATHER && s.city.is_none();
     let listen = || UserNotificationListener::Current().ok().filter(|l| l.RequestAccessAsync().and_then(|op| op.join()).is_ok_and(|a| a == Access::Allowed));
-    let mut listener = listen();
+    let mut listener = None;
     let notifications = |listener: &mut Option<UserNotificationListener>, settings: &Settings| {
         if settings.hidden[NOTIFICATIONS] {
             return;
@@ -80,7 +83,7 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
 
     loop {
         for task in &mut tasks {
-            if task.due > Instant::now() || settings.hidden[task.card] {
+            if task.due > Instant::now() || off(&settings, task.card) {
                 continue;
             }
             let news = (task.run)(&settings);
@@ -89,8 +92,7 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
             task.due = Instant::now() + Duration::from_secs(wait);
             publish(news.unwrap_or(News::Failed(task.card)));
         }
-        // Une carte cachée ne coûte rien : son relevé attend qu'on la remontre.
-        let next = tasks.iter().filter(|t| !settings.hidden[t.card]).map(|t| t.due).min().unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
+        let next = tasks.iter().filter(|t| !off(&settings, t.card)).map(|t| t.due).min().unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
         match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(Ask::Everything) => {
                 tasks.iter_mut().for_each(|t| (t.due, t.failures) = (Instant::now(), 0));
@@ -210,8 +212,13 @@ pub fn cities(name: &str) -> Option<Vec<City>> {
     Some((0..list.Size().ok()?).filter_map(city).collect())
 }
 
+fn read_update() -> Option<News> {
+    _ = std::fs::remove_file(update::file()); // laissé par la mise à jour précédente
+    update::check().map(News::Update)
+}
+
 fn read_weather(settings: &Settings) -> Option<News> {
-    let City { latitude, longitude, .. } = settings.city;
+    let City { latitude, longitude, .. } = settings.city.as_ref()?;
     let path = format!("/v1/forecast?latitude={latitude:.2}&longitude={longitude:.2}&current=temperature_2m,weather_code,is_day&hourly=weather_code&forecast_hours=18&timezone=auto");
     let json = fetch_json("api.open-meteo.com", &path)?;
     let now = json.GetNamedObject(h!("current")).ok()?;
@@ -224,10 +231,17 @@ fn read_weather(settings: &Settings) -> Option<News> {
     Some(News::Weather(Weather { degrees: number(h!("temperature_2m"))?.round() as i32, night, sky, label, next: outlook(code, &codes, local_minutes() / 60 % 24) }))
 }
 
+/// Emplacement d'un outil en ligne de commande, dans le PATH ou là où il s'installe d'habitude.
+pub fn tool(name: &str) -> Option<PathBuf> {
+    let known = [("ProgramFiles", "GitHub CLI"), ("USERPROFILE", ".local\\bin"), ("APPDATA", "npm")].into_iter().filter_map(|(var, folder)| Some(PathBuf::from(std::env::var_os(var)?).join(folder)));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).chain(known).flat_map(|folder| ["exe", "cmd"].map(|kind| folder.join(name).with_extension(kind))).find(|file| file.is_file())
+}
+
 /// Passe par `gh`, déjà connecté : aucun jeton ne transite par ce programme.
 fn read_github(settings: &Settings) -> Option<News> {
     const FIELDS: &str = "login contributionsCollection{contributionCalendar{weeks{contributionDays{contributionCount contributionLevel weekday}}}}";
-    let mut gh = Command::new("gh");
+    let mut gh = Command::new(tool("gh")?);
     gh.args(["api", "graphql", "-f"]);
     let who = if settings.github.is_empty() {
         gh.arg(format!("query={{viewer{{{FIELDS}}}}}"));
@@ -417,6 +431,9 @@ fn read_notifications(listener: &UserNotificationListener) -> Result<Vec<Group>>
     let mut groups: Vec<Group> = Vec::new();
     for (_, item) in items {
         let Ok((name, logo, text, open)) = describe(&item, &store) else { continue };
+        if name == "Luciole" {
+            continue; // l'annonce de sa propre mise à jour
+        }
         let id = item.Id()?;
         match groups.iter_mut().find(|g| g.name == name) {
             Some(g) => g.ids.push(id),
@@ -465,9 +482,9 @@ mod tests {
     #[ignore]
     fn reseau() {
         let mut size = 0;
-        println!("{:?}", http::get("api.open-meteo.com", "/v1/forecast?latitude=46.84&longitude=-0.49&current=temperature_2m", |b| size += b.len()));
+        println!("{:?}", http::get("api.open-meteo.com", "/v1/forecast?latitude=48.85&longitude=2.35&current=temperature_2m", |b| size += b.len()));
         println!("{size} octets");
-        let Some(News::Weather(w)) = read_weather(&Settings::default()) else { panic!("pas de météo") };
+        let Some(News::Weather(w)) = read_weather(&Settings { city: Some(City { name: "Paris".into(), region: String::new(), latitude: 48.85, longitude: 2.35 }), ..Default::default() }) else { panic!("pas de météo") };
         println!("{}° {} / {}", w.degrees, w.label, w.next);
         // Calendrier public des jours fériés français, au même format que le lien secret.
         let from = agenda::days(2026, 12, 20) * 1440;
