@@ -1,0 +1,490 @@
+//! Contenu de chaque carte. Aucune dépendance à Windows : ces fonctions se testent hors écran.
+
+use crate::agenda::{self, Event};
+use crate::draw::{Canvas, DIM, HOT, INNER, OFF, ON, Weight::*, measure, wrap};
+use crate::usage::Usage;
+
+pub const COVER_CELLS: usize = 41 * 41;
+
+#[derive(Clone, Default)]
+pub struct Track {
+    pub title: String,
+    pub artist: String,
+    pub cover: Option<Vec<u32>>,
+    pub playing: bool,
+    /// Position connue (ms) et l'instant système (ms) où elle était exacte.
+    pub position: i64,
+    pub at: i64,
+    /// Horodatage du dernier relevé envoyé par le lecteur.
+    pub stamp: i64,
+    pub duration: i64,
+    pub volume: Option<f32>,
+}
+
+impl Track {
+    pub fn position_at(&self, now: i64) -> i64 {
+        let moved = if self.playing && self.at > 0 { (now - self.at).max(0) } else { 0 };
+        (self.position + moved).clamp(0, self.duration.max(0))
+    }
+
+    /// Applique un relevé. Si le lecteur change d'état sans renvoyer sa position, on part de celle qu'on affichait.
+    pub fn update(&mut self, playing: bool, position: i64, duration: i64, stamp: i64, now: i64) {
+        if stamp != self.stamp || duration != self.duration {
+            (self.position, self.at) = (position, stamp);
+        } else if playing != self.playing {
+            (self.position, self.at) = (self.position_at(now), now);
+        }
+        (self.playing, self.duration, self.stamp) = (playing, duration, stamp);
+    }
+}
+
+pub struct Moment {
+    pub hour: u16,
+    pub minute: u16,
+    pub weekday: u16,
+    pub day: u16,
+    pub month: u16,
+}
+
+pub fn clock(m: &Moment) -> Canvas {
+    const DAYS: [&str; 7] = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
+    const MONTHS: [&str; 12] = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+    let mut c = Canvas::card(148, 148);
+    for i in 0..60u16 {
+        let a = i as f32 / 60.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let color = if i == m.minute { HOT } else if i < m.minute { ON } else { OFF };
+        c.disc(74.0 + 61.0 * a.cos(), 74.0 + 61.0 * a.sin(), if i % 5 == 0 { 2.3 } else { 1.6 }, color);
+    }
+    c.digits(&format!("{:02}:{:02}", m.hour, m.minute), 24, 56, 4, 3, ON);
+    let date = format!("{} {} {}", DAYS[m.weekday as usize % 7], m.day, MONTHS[(m.month as usize).clamp(1, 12) - 1]);
+    c.text(&date, 74.0, 108.0, 11.0, Regular, DIM, 0.5, 100.0);
+    c
+}
+
+/// Zones cliquables de la carte musique, en px.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    Previous,
+    Toggle,
+    Next,
+    Volume(f32),
+}
+
+pub fn music_hit(x: i32, y: i32) -> Option<Hit> {
+    match (x, y) {
+        (272..=300, 10..=138) => Some(Hit::Volume(((135 - y) as f32 / 122.0).clamp(0.0, 1.0))),
+        (150..=178, 103..=135) => Some(Hit::Previous),
+        (189..=221, 103..=135) => Some(Hit::Toggle),
+        (232..=260, 103..=135) => Some(Hit::Next),
+        _ => None,
+    }
+}
+
+/// Tout ce qui ne bouge qu'au changement de morceau ou d'état ; la progression est ajoutée par-dessus.
+pub fn music_base(track: &Track) -> Canvas {
+    let mut c = Canvas::card(310, 148);
+    c.cover(13, 13, track.cover.as_deref());
+    let (first, second) = wrap(&track.title, 14.0, Semibold, 112.0);
+    c.text(first, 149.0, 29.0, 14.0, Semibold, ON, 0.0, 112.0);
+    c.text(second, 149.0, 45.0, 14.0, Semibold, ON, 0.0, 112.0);
+    c.text(&track.artist, 149.0, if second.is_empty() { 45.0 } else { 61.0 }, 12.0, Regular, DIM, 0.0, 112.0);
+
+    c.rect(157.5, 113.8, 2.0, 10.4, ON);
+    c.triangle(170.0, 119.0, -9.0, 5.2, ON);
+    c.disc(205.0, 119.0, 16.0, 0x2b2b30);
+    if track.playing {
+        c.rect(199.5, 113.0, 3.6, 12.0, ON);
+        c.rect(206.9, 113.0, 3.6, 12.0, ON);
+    } else {
+        c.triangle(200.5, 119.0, 11.0, 6.2, ON);
+    }
+    c.triangle(240.0, 119.0, 9.0, 5.2, ON);
+    c.rect(250.5, 113.8, 2.0, 10.4, ON);
+
+    c.pill(275.0, 13.0, 22.0, 122.0, INNER, 0x232327);
+    let level = (22.0 + 100.0 * track.volume.unwrap_or(0.0)).round();
+    c.pill(275.0, 135.0 - level, 22.0, level, INNER, if track.volume.is_some() { ON } else { 0x4a4a51 });
+    c.speaker(279.0, 115.0, 0x0a0a0b);
+    c
+}
+
+pub fn music(base: &Canvas, track: &Track, now: i64) -> Canvas {
+    let mut c = base.clone();
+    let time = (track.duration > 0).then(|| (track.position_at(now), track.duration));
+    let head = time.map(|(p, d)| (p * 18 / d).min(17));
+    for i in 0..18 {
+        let r = if Some(i) == head { 2.5 } else { 2.0 };
+        c.disc(151.5 + i as f32 * 6.28, 76.5, r, if head.is_some_and(|h| i <= h) { ON } else { OFF });
+    }
+    if let Some((p, d)) = time {
+        let (p, d) = (p / 1000, d / 1000);
+        let left = (d - p).max(0);
+        c.text(&format!("{}:{:02}", p / 60, p % 60), 149.0, 95.0, 11.0, Regular, DIM, 0.0, 60.0);
+        c.text(&format!("-{}:{:02}", left / 60, left % 60), 261.0, 95.0, 11.0, Regular, DIM, 1.0, 60.0);
+    }
+    c
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sky {
+    Clear,
+    Partly,
+    Cloud,
+    Fog,
+    Rain,
+    Snow,
+    Storm,
+}
+
+pub struct Weather {
+    pub degrees: i32,
+    pub night: bool,
+    pub sky: Sky,
+    pub label: &'static str,
+    /// Prochain changement : « pluie à 18 h », « sec dès 15 h »...
+    pub next: String,
+}
+
+pub fn weather(w: Option<&Weather>) -> Canvas {
+    let mut c = Canvas::card(148, 148);
+    let Some(w) = w else {
+        (0..171).for_each(|i| c.disc(20.0 + (i % 19) as f32 * 6.0, 14.0 + (i / 19) as f32 * 6.0, 0.7, OFF));
+        c.digits("--", 18, 71, 5, 4, OFF);
+        c.text("Météo", 18.0, 122.0, 12.0, Regular, ON, 0.0, 112.0);
+        c.text("en attente du réseau", 18.0, 136.0, 11.0, Regular, DIM, 0.0, 116.0);
+        return c;
+    };
+    let wet = matches!(w.sky, Sky::Rain | Sky::Snow | Sky::Storm);
+    let lift = if wet { 7.0 } else { 0.0 };
+    // Densité du nuage, puis de l'astre, en chaque point de la grille.
+    let cloud = |x: f32, y: f32, dx: f32, k: f32| {
+        let blob = |cx: f32, cy: f32, r: f32| 1.0 - (x - cx - dx).hypot(y - cy + lift) / (r * k);
+        if y > 58.0 - lift { 0.0 } else { blob(50.0, 48.0, 22.0).max(blob(76.0, 38.0, 27.0)).max(blob(101.0, 51.0, 20.0)) }
+    };
+    let star = |x: f32, y: f32, cx: f32, r: f32| {
+        let disc = 1.0 - (x - cx).hypot(y - 36.0) / r;
+        if w.night { if (x - cx - r * 0.5).hypot(y - 36.0 + r * 0.35) < r * 0.74 { 0.0 } else { disc * 1.5 } } else { disc * 1.6 }
+    };
+    for row in 0..9 {
+        for col in 0..19 {
+            let (x, y) = (20.0 + col as f32 * 6.0, 14.0 + row as f32 * 6.0);
+            let (v, front) = match w.sky {
+                Sky::Clear => (star(x, y, 74.0, 25.0), 0.0),
+                Sky::Partly => (star(x, y, 98.0, 21.0), cloud(x, y + 2.0, -12.0, 0.92)),
+                Sky::Fog => (if row % 2 == 0 { 0.55 - ((x - 74.0) / 74.0).powi(2) + (col * 7 + row * 5) as f32 % 4.0 * 0.05 } else { 0.0 }, 0.0),
+                _ => (0.0, cloud(x, y, 0.0, 1.0)),
+            };
+            let v = if front > 0.0 { front } else { v };
+            let bolt = w.sky == Sky::Storm && matches!((col, row), (10, 3) | (9, 4) | (10, 4) | (8..=9, 5) | (8..=11, 6) | (9..=10, 7) | (9, 8));
+            let drop = wet && row >= 7 && (26.0..=122.0).contains(&x);
+            if bolt {
+                c.disc(x, y, 2.9, ON);
+            } else if v > 0.0 {
+                let color = if front > 0.0 && matches!(w.sky, Sky::Partly | Sky::Storm) { 0x9a9aa2 } else if v > 0.3 { ON } else { 0x9a9aa2 };
+                c.disc(x, y, (1.0 + v * 3.4).min(2.7), color);
+            } else if drop && w.sky == Sky::Snow && (col + row) % 2 == 0 {
+                c.disc(x, y, 1.5, ON);
+            } else if drop && w.sky != Sky::Snow && (col + row) % 3 == 0 {
+                c.disc(x, y, 1.9, 0x9a9aa2);
+            } else {
+                c.disc(x, y, 0.7, OFF);
+            }
+        }
+    }
+    c.digits(&format!("{}°", w.degrees), 18, 71, 5, 4, ON);
+    c.text(w.label, 18.0, 122.0, 12.0, Regular, ON, 0.0, 112.0);
+    c.text(&w.next, 18.0, 136.0, 11.0, Regular, DIM, 0.0, 112.0);
+    c
+}
+
+fn header(c: &mut Canvas, title: &str, detail: &str) {
+    c.text(title, 16.0, 27.0, 13.0, Semibold, ON, 0.0, 140.0);
+    c.text(detail, 294.0, 27.0, 12.0, Regular, DIM, 1.0, 160.0);
+}
+
+/// Une ligne à deux niveaux ; `top` est le haut du bloc de 28 px.
+fn two_lines(c: &mut Canvas, x: f32, top: f32, max: f32, title: &str, detail: &str) {
+    c.text(title, x, top + 11.0, 12.0, Semibold, ON, 0.0, max);
+    c.text(detail, x, top + 24.5, 11.0, Regular, DIM, 0.0, max);
+}
+
+/// Étiquette calée à droite. Renvoie sa largeur.
+fn tag(c: &mut Canvas, top: f32, text: &str, bright: bool) -> f32 {
+    let w = (measure(text, 11.0, Semibold) + 16.0).ceil();
+    c.pill(294.0 - w, top, w, 18.0, 9.0, if bright { ON } else { 0x2b2b30 });
+    c.text(text, 294.0 - w / 2.0, top + 13.0, 11.0, Semibold, if bright { 0x0a0a0b } else { ON }, 0.5, 100.0);
+    w
+}
+
+#[derive(Default)]
+pub enum Agenda {
+    /// Aucun lien enregistré.
+    #[default]
+    Missing,
+    /// Lien connu, premier relevé pas encore arrivé.
+    Waiting,
+    /// Événements des sept prochains jours, et le service qui refuse son lien s'il y en a un.
+    Ready(Vec<Event>, Option<&'static str>),
+}
+
+fn clock_text(t: i64) -> String {
+    format!("{}:{:02}", t.rem_euclid(1440) / 60, t % 60)
+}
+
+fn delay(minutes: i64) -> String {
+    match minutes {
+        ..60 => format!("dans {} min", minutes.max(1)),
+        _ => format!("dans {} h {:02}", minutes / 60, minutes % 60),
+    }
+}
+
+/// `now` : minutes locales depuis 1970, comme dans `agenda::Event`.
+pub fn agenda(state: &Agenda, now: i64) -> Canvas {
+    const DAYS: [&str; 7] = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+    let mut c = Canvas::card(310, 148);
+    let today = now.div_euclid(1440);
+    let empty = Vec::new();
+    let (events, refused) = if let Agenda::Ready(e, refused) = state { (e, *refused) } else { (&empty, None) };
+    let timed: Vec<&Event> = events.iter().filter(|e| !e.all_day && e.start < (today + 1) * 1440 && e.end > today * 1440).collect();
+
+    // La journée de 8 h à 22 h, une colonne par quart d'heure.
+    let cursor = ((now - today * 1440 - 480).div_euclid(15)).clamp(0, 55);
+    for i in 0..56i64 {
+        let t = today * 1440 + 480 + i * 15;
+        let busy = timed.iter().any(|e| t < e.end && t + 15 > e.start);
+        let (r, color) = match () {
+            _ if i == cursor => (2.0, HOT),
+            _ if busy => (2.0, if t < now { 0x77777f } else { ON }),
+            _ => (1.0, 0x3a3a40),
+        };
+        (0..4).for_each(|row| c.disc(18.0 + i as f32 * 4.98, 41.5 + row as f32 * 5.0, r, color));
+    }
+
+    let message = match state {
+        Agenda::Missing => Some(("Ajoute ton agenda", "Copie son lien iCal, puis clique ici")),
+        Agenda::Waiting => Some(("Agenda", "en attente du réseau")),
+        Agenda::Ready(..) => None,
+    };
+    if let Some((title, detail)) = message {
+        header(&mut c, "Agenda", "");
+        two_lines(&mut c, 16.0, 70.0, 278.0, title, detail);
+        return c;
+    }
+
+    let mut next: Vec<&Event> = events.iter().filter(|e| e.end > now || e.start >= now).collect();
+    // À jour égal, les rendez-vous à heure fixe passent avant ceux qui durent toute la journée.
+    next.sort_by_key(|e| (e.start.max(today * 1440).div_euclid(1440), e.all_day, e.start));
+    let detail = match timed.iter().find(|e| e.end > now || e.start >= now) {
+        _ if refused.is_some() => format!("lien {} refusé", refused.unwrap_or_default()),
+        Some(e) if e.start <= now => "en cours".into(),
+        Some(e) => delay(e.start - now),
+        None if timed.is_empty() => "rien aujourd’hui".into(),
+        None => "journée finie".to_owned(),
+    };
+    header(&mut c, "Agenda", &detail);
+    if next.is_empty() {
+        let (title, detail) = if refused.is_some() { ("Agenda illisible", "Copie le bon lien iCal, puis clique ici") } else { ("Rien de prévu", "sur les sept prochains jours") };
+        two_lines(&mut c, 16.0, 70.0, 278.0, title, detail);
+    }
+    for (i, e) in next.iter().take(2).enumerate() {
+        let top = 70.0 + i as f32 * 34.0;
+        let day = e.start.div_euclid(1440).max(today);
+        let title = match day - today {
+            0 => e.title.clone(),
+            1 => format!("Demain, {}", e.title),
+            _ => format!("{}, {}", DAYS[agenda::weekday(day) as usize], e.title),
+        };
+        let (when, label) = if e.all_day { ("Toute la journée".into(), "Jour".into()) } else { (format!("{} à {}", clock_text(e.start), clock_text(e.end)), clock_text(e.start)) };
+        let w = tag(&mut c, top + 5.0, &label, day == today && !e.all_day);
+        two_lines(&mut c, 16.0, top, 268.0 - w, &title, &when);
+    }
+    c
+}
+
+/// Notifications d'une même application, la plus récente servant d'aperçu.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Group {
+    pub name: String,
+    pub logo: Option<usize>,
+    pub text: String,
+    pub ids: Vec<u32>,
+    /// Ce qu'on ouvre au clic.
+    pub open: String,
+}
+
+const ROWS: usize = 3;
+
+pub fn notifications(groups: &[Group]) -> Canvas {
+    let mut c = Canvas::card(310, 148);
+    let total: usize = groups.iter().map(|g| g.ids.len()).sum();
+    header(&mut c, "Notifications", &format!("{total} en attente"));
+    for (i, g) in groups.iter().take(ROWS).enumerate() {
+        let top = 39 + i as i32 * 33;
+        let w = tag(&mut c, top as f32 + 7.5, &g.ids.len().to_string(), true);
+        c.logo(g.logo, 16, top + 9);
+        two_lines(&mut c, 42.0, top as f32 + 2.5, 242.0 - w, &g.name, &g.text);
+    }
+    c
+}
+
+pub fn notification_hit(y: i32) -> Option<usize> {
+    (y >= 39).then(|| (y - 39) as usize / 33).filter(|i| *i < ROWS)
+}
+
+pub struct GitHub {
+    /// Niveaux 0 à 4, du lundi le plus ancien à aujourd'hui, par colonnes de sept jours.
+    pub levels: Vec<u8>,
+    pub today: u32,
+}
+
+pub const WEEKS: usize = 11;
+
+pub fn github(g: Option<&GitHub>) -> Canvas {
+    let mut c = Canvas::card(148, 148);
+    for i in 0..WEEKS * 7 {
+        let level = match g {
+            Some(g) => g.levels.get(i).copied(),
+            None => Some(0),
+        };
+        let Some(level) = level else { break };
+        let today = g.is_some_and(|g| i + 1 == g.levels.len());
+        let (r, color): (f32, u32) = [(1.1, 0x3a3a40), (1.8, 0x6b6b73), (2.4, 0xa0a0a8), (3.0, 0xd0d0d6), (3.6, ON)][level.min(4) as usize];
+        c.disc(21.0 + (i / 7) as f32 * 10.5, 21.0 + (i % 7) as f32 * 8.0, if today { r.max(2.0) } else { r }, if today { HOT } else { color });
+    }
+    c.digits(&g.map_or("--".into(), |g| g.today.to_string()), 18, 84, 5, 4, if g.is_some() { ON } else { OFF });
+    c.text("contributions", 18.0, 133.0, 12.0, Regular, DIM, 0.0, 112.0);
+    c
+}
+
+/// Pourcentages affichés à l'instant `now` (minutes locales) : une fenêtre expirée repart de zéro.
+pub fn usage_now(u: &Usage, now: i64) -> (Option<u32>, Option<u32>) {
+    let at = |w: Option<(u32, i64)>| w.map(|(p, reset)| if now >= reset { 0 } else { p.min(100) });
+    (at(u.session), at(u.week))
+}
+
+pub fn claude((session, week): (Option<u32>, Option<u32>)) -> Canvas {
+    let mut c = Canvas::card(148, 148);
+    let mut ring = |n: u32, radius: f32, r: f32, part: Option<u32>, color: u32| {
+        let part = part.unwrap_or(0);
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let lit = (i * 100) < part * n;
+            c.disc(74.0 + radius * a.cos(), 74.0 + radius * a.sin(), r, if !lit { OFF } else if part >= 80 { HOT } else { color });
+        }
+    };
+    ring(48, 61.0, 2.2, session, ON);
+    ring(40, 51.0, 1.7, week, DIM);
+    let (text, width) = match session {
+        Some(p) => (p.to_string(), p.to_string().len() as i32 * 24 - 4),
+        None => ("--".into(), 28),
+    };
+    c.digits(&text, 74 - width / 2 - if session.is_some() { 5 } else { 0 }, 56, 4, 3, if session.is_some() { ON } else { OFF });
+    if session.is_some() {
+        c.text("%", (74 + width / 2) as f32 - 1.0, 83.0, 12.0, Regular, DIM, 0.0, 20.0);
+    }
+    c.text("Claude", 74.0, 102.0, 12.0, Regular, DIM, 0.5, 80.0);
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo() -> Track {
+        let js = std::fs::read_to_string("../maquettes/cover.js").unwrap();
+        let cover: Vec<u32> = js.split('"').skip(1).step_by(2).map(|h| u32::from_str_radix(h, 16).unwrap()).collect();
+        Track { title: "Nuit de marbre".into(), artist: "Les Cariatides".into(), cover: Some(cover), playing: true, position: 102_000, at: 1, stamp: 1, duration: 230_000, volume: Some(0.7) }
+    }
+
+    fn save(name: &str, c: &Canvas) {
+        let mut out = format!("P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", c.w, c.h).into_bytes();
+        for p in &c.px {
+            let a = p >> 24;
+            let un = |s: u32| if a == 0 { 0 } else { ((p >> s & 255) * 255 / a).min(255) as u8 };
+            out.extend([un(16), un(8), un(0), a as u8]);
+        }
+        std::fs::write(format!("target/{name}.pam"), out).unwrap();
+    }
+
+    #[test]
+    fn apercus() {
+        let t = demo();
+        save("horloge", &clock(&Moment { hour: 14, minute: 32, weekday: 2, day: 22, month: 12 }));
+        save("musique", &music(&music_base(&t), &t, 1));
+        let odd = Track { title: "夜に駆ける 🎧 Любовь et un titre interminable".into(), artist: "Ünïcødé & Œuvre — ŁÓDŹ".into(), cover: None, playing: false, duration: 0, volume: Some(0.0), ..t };
+        save("musique-extreme", &music(&music_base(&odd), &odd, 1));
+    }
+
+    #[test]
+    fn apercus_flux() {
+        let at = |d: i64, h: i64, m: i64| (agenda::days(2026, 12, 22) + d) * 1440 + h * 60 + m;
+        let ev = |s: i64, e: i64, t: &str, all_day| Event { start: s, end: e, title: t.into(), all_day };
+        let day = vec![ev(at(0, 0, 0), at(1, 0, 0), "Anniversaire", true), ev(at(0, 9, 30), at(0, 10, 0), "Daily", false), ev(at(0, 11, 0), at(0, 12, 0), "Revue", false), ev(at(0, 15, 0), at(0, 15, 45), "Point produit", false), ev(at(0, 17, 0), at(0, 17, 30), "1:1 avec Léa et un intitulé franchement interminable", false), ev(at(1, 9, 30), at(1, 10, 0), "Daily équipe", false)];
+        save("agenda", &agenda(&Agenda::Ready(day.clone(), None), at(0, 14, 32)));
+        save("agenda-soir", &agenda(&Agenda::Ready(day.clone(), None), at(0, 22, 43)));
+        save("agenda-vide", &agenda(&Agenda::Ready(vec![], None), at(0, 7, 0)));
+        save("agenda-refus", &agenda(&Agenda::Ready(day, Some("Outlook")), at(0, 14, 32)));
+        save("agenda-refus-seul", &agenda(&Agenda::Ready(vec![], Some("Outlook")), at(0, 14, 32)));
+        save("agenda-lien", &agenda(&Agenda::Missing, at(0, 14, 32)));
+        let g = |name: &str, logo, text: &str, n: u32| Group { name: name.into(), logo, text: text.into(), ids: (0..n).collect(), open: String::new() };
+        save("notifs", &notifications(&[g("Discord", Some(0), "Théo : tu montes une game ce soir ?", 4), g("Slack", Some(1), "Léa a posté la maquette v3 dans #produit 🎉 et beaucoup de texte", 12), g("Teams", Some(2), "Marc : on décale ?", 1)]));
+        save("notifs-autre", &notifications(&[g("PowerToys", None, "Mise à jour disponible", 1)]));
+        let mut n = 7u32;
+        let levels = (0..WEEKS * 7 - 4).map(|_| { n = n.wrapping_mul(1103515245).wrapping_add(12345); (n >> 16) as u8 % 5 }).collect();
+        save("github", &github(Some(&GitHub { levels, today: 31 })));
+        save("claude", &claude((Some(42), Some(61))));
+        save("claude-plein", &claude((Some(100), Some(85))));
+        save("claude-rien", &claude((None, None)));
+        for (i, (sky, night, degrees, label, next)) in [(Sky::Clear, false, 27, "Grand soleil", "pas de pluie prévue"), (Sky::Clear, true, 3, "Ciel clair", "pluie à 5 h"), (Sky::Partly, false, 8, "Éclaircies", "pas de pluie prévue"), (Sky::Cloud, false, 5, "Couvert", "pluie à 18 h"), (Sky::Rain, false, 11, "Pluie", "sec dès 15 h"), (Sky::Snow, false, -12, "Neige", "sec dès 15 h"), (Sky::Storm, false, 19, "Orage", "sec dès 20 h"), (Sky::Fog, false, 0, "Brouillard", "pas de pluie prévue")].into_iter().enumerate() {
+            save(&format!("meteo{i}"), &weather(Some(&Weather { degrees, night, sky, label, next: next.into() })));
+        }
+        save("meteo8", &weather(None));
+    }
+
+    #[test]
+    fn usage_expire() {
+        let u = Usage { session: Some((42, 100)), week: Some((61, 500)) };
+        assert_eq!(usage_now(&u, 99), (Some(42), Some(61)));
+        assert_eq!(usage_now(&u, 100), (Some(0), Some(61)));
+        assert_eq!(usage_now(&Usage::default(), 0), (None, None));
+    }
+
+    #[test]
+    fn position_bornee() {
+        let mut t = demo();
+        t.at = 1000;
+        assert_eq!(t.position_at(4000), 105_000);
+        assert_eq!(t.position_at(10_000_000), 230_000);
+        t.playing = false;
+        assert_eq!(t.position_at(4000), 102_000);
+        t.duration = 0;
+        assert_eq!(t.position_at(4000), 0);
+    }
+
+    #[test]
+    fn pause_sans_releve() {
+        let mut t = Track::default();
+        t.update(true, 65_000, 200_000, 1000, 1000);
+        t.update(false, 65_000, 200_000, 1000, 4000); // pause : même relevé, l'affichage ne recule pas
+        assert_eq!(t.position_at(9000), 68_000);
+        t.update(true, 65_000, 200_000, 1000, 10_000); // reprise : le temps de pause n'est pas compté
+        assert_eq!(t.position_at(12_000), 70_000);
+        t.update(true, 0, 180_000, 12_500, 12_500); // nouveau relevé : il fait foi
+        assert_eq!(t.position_at(13_500), 1000);
+    }
+
+    #[test]
+    fn titres() {
+        assert_eq!(wrap("Court", 14.0, Semibold, 112.0), ("Court", ""));
+        assert_eq!(wrap("Premier morceau", 14.0, Semibold, 112.0), ("Premier", "morceau"));
+        assert_eq!(wrap("Anticonstitutionnellement", 14.0, Semibold, 112.0), ("Anticonstitutionnellement", ""));
+    }
+
+    #[test]
+    fn zones() {
+        assert_eq!(music_hit(205, 119), Some(Hit::Toggle));
+        assert_eq!(music_hit(286, 13), Some(Hit::Volume(1.0)));
+        assert_eq!(music_hit(286, 138), Some(Hit::Volume(0.0)));
+        assert_eq!(music_hit(60, 60), None);
+    }
+}
