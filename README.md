@@ -4,7 +4,7 @@
 
 <p align="center">
   Music, clock, weather, calendar, notifications, GitHub and AI usage, right on your desktop.<br>
-  Written in Rust to use almost nothing: about 6 MB of memory, and no CPU while nothing changes.
+  Written in Rust to use almost nothing: about 6 MB of memory, and almost no CPU.
 </p>
 
 <p align="center">
