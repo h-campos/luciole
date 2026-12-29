@@ -16,11 +16,11 @@
 </p>
 
 <p align="center">
-  <a href="assets/film.mp4"><img src="assets/film.webp" width="100%" alt="The presentation film: a firefly flies from card to card and lights them up, then the cards settle on the desktop."></a>
+  <img src="assets/film.webp" width="100%" alt="The presentation film: a firefly flies from card to card and lights them up, then the cards settle on the desktop.">
 </p>
 
 <p align="center">
-  <sub>Every card in this film is drawn by Luciole itself. <a href="assets/film.mp4">Watch it in full quality</a>.</sub>
+  <sub>Every card in this film is drawn by Luciole itself. <a href="https://github.com/h-campos/luciole/raw/main/assets/film.mp4">Download it in full quality</a> (MP4, 6 MB).</sub>
 </p>
 
 ## Install
