@@ -1,8 +1,8 @@
 //! Dessin logiciel des cartes : points, texte et formes simples dans un tampon BGRA prémultiplié.
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-
 use ab_glyph::{Font, FontRef, FontVec, Glyph, GlyphId, OutlinedGlyph, Point, PxScale};
+
+use crate::shared::shared;
 
 pub const ON: u32 = 0xf4f4f5;
 pub const DIM: u32 = 0x8f8f96;
@@ -47,16 +47,16 @@ pub enum Weight {
     Semibold,
 }
 
-/// Taille d'affichage choisie dans Windows, en pour cent : 100, 125, 150...
-static SCALE: AtomicU32 = AtomicU32::new(100);
+// Taille d'affichage choisie dans Windows, en pour cent : 100, 125, 150...
+shared!(SCALE = 100);
 
 /// Vrai si elle a changé : les images déjà faites ne sont plus à la bonne taille.
 pub fn set_scale(percent: u32) -> bool {
-    SCALE.swap(percent, Relaxed) != percent
+    SCALE.replace(percent) != percent
 }
 
 pub fn scale() -> f32 {
-    SCALE.load(Relaxed) as f32 / 100.0
+    SCALE.get() as f32 / 100.0
 }
 
 /// Tout se dessine dans les dimensions d'un écran à 100 % ; seul le tampon connaît les vrais pixels.
@@ -114,6 +114,14 @@ impl Canvas {
             }
         }
         Self { w, scale, pw, ph, px }
+    }
+
+    /// Une feuille noire sans bord, pour les titres du film.
+    #[cfg(test)]
+    pub fn sheet(w: i32, h: i32) -> Self {
+        let mut c = Self::card(w, h);
+        c.px.fill(0xff00_0000);
+        c
     }
 
     /// Mélange une couleur dans un vrai pixel.
@@ -308,6 +316,7 @@ impl Canvas {
             let (rows, cols): ([u8; 7], i32) = match ch.to_digit(10) {
                 Some(d) => (FONT[d as usize], 5),
                 None if ch == '-' => ([0, 0, 0, 7, 0, 0, 0], 3),
+                None if ch == '.' => ([0, 0, 0, 0, 0, 0, 1], 1),
                 None if ch == ',' => ([0, 0, 0, 0, 0, 1, 2], 2),
                 None if ch == '°' => ([3, 3, 0, 0, 0, 0, 0], 2),
                 None => ([0, 0, 1, 0, 1, 0, 0], 1), // deux-points
@@ -332,6 +341,8 @@ impl Canvas {
             width += fonts.advance(font, id, size);
         }
         if width > max {
+            #[cfg(test)]
+            CUT.with_borrow_mut(|cut| cut.push(s.to_owned()));
             let (font, id) = fonts.find('…');
             let dots = fonts.advance(font, id, size);
             while run.last().is_some_and(|g| g.2 + fonts.advance(g.0, g.1, size) + dots > max) {
@@ -353,6 +364,10 @@ impl Canvas {
         }
     }
 }
+
+// Textes coupés faute de place depuis le début du test.
+#[cfg(test)]
+thread_local!(pub static CUT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
 
 pub fn measure(s: &str, size: f32, weight: Weight) -> f32 {
     let mut fonts = Fonts::new(weight);

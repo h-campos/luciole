@@ -176,7 +176,7 @@ impl<F: Fn(&str, i64) -> i64> Parser<F> {
             }
         }
         for at in starts {
-            let event = Event { start: local(&e.zone, at), end: local(&e.zone, at + length), title: if e.title.is_empty() { "Sans titre".into() } else { e.title.clone() }, all_day: e.all_day, home: self.home };
+            let event = Event { start: local(&e.zone, at), end: local(&e.zone, at + length), title: e.title.clone(), all_day: e.all_day, home: self.home };
             if event.start < self.to && (event.end > self.from || event.start >= self.from) {
                 self.found.push((e.uid.clone(), e.replaces.is_some(), event));
             }

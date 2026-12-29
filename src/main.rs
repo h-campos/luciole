@@ -8,14 +8,19 @@ mod cards;
 mod draw;
 mod feeds;
 mod http;
+mod lang;
 mod layout;
 mod media;
 mod origin;
 mod panel;
 mod settings;
 mod setup;
+mod shared;
 mod update;
 mod usage;
+#[cfg(test)]
+#[path = "../outils/film.rs"]
+mod film;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -41,6 +46,7 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 use cards::{Agenda, GitHub, Group, Hit, Moment, Track, Weather};
 use draw::Canvas;
 use feeds::Ask;
+use lang::{Lang, t, tf};
 use media::Event;
 use panel::{Action, Facts, GENERAL, LAYOUT, Move, Panel, Search, Version, Zone};
 use settings::{City, Settings};
@@ -156,6 +162,8 @@ fn main() -> Result<()> {
             return Ok(());
         }
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let saved = Settings::load();
+        saved.as_ref().and_then(|s| s.lang).unwrap_or_else(Lang::system).set();
         if asked("--desinstaller") {
             setup::uninstall(asked("--silencieux"));
             return Ok(());
@@ -182,7 +190,7 @@ fn main() -> Result<()> {
         let hub = CreateWindowExW(WS_EX_TOOLWINDOW, HUB, HUB, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?;
         let target = hub.0 as isize;
         // Premier lancement : pas de carte qui dépend d'un outil absent de ce PC.
-        let settings = Settings::load().unwrap_or_else(|| {
+        let settings = saved.unwrap_or_else(|| {
             let mut s = Settings::default();
             s.hidden[GITHUB] = feeds::tool("gh").is_none();
             s
@@ -264,8 +272,8 @@ fn announce(hub: HWND, version: &str) {
     icon.uFlags = NIF_INFO;
     icon.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
     let put = |to: &mut [u16], text: &str| to.iter_mut().zip(text.encode_utf16()).for_each(|(to, c)| *to = c);
-    put(&mut icon.szInfoTitle, &format!("Luciole {version} est disponible"));
-    put(&mut icon.szInfo, "Clique ici pour l’installer.");
+    put(&mut icon.szInfoTitle, &tf!("Luciole {version} est disponible", "Luciole {version} is available"));
+    put(&mut icon.szInfo, t("Clique ici pour l’installer.", "Click here to install it."));
     unsafe { _ = Shell_NotifyIconW(NIM_MODIFY, &icon) };
 }
 
@@ -276,10 +284,10 @@ fn show_menu(owner: HWND, at: POINT, align: TRACK_POPUP_MENU_FLAGS) {
         let mut version = None;
         with_app(|a| version = a.update.as_ref().map(|u| u.version.clone()));
         if let Some(version) = version {
-            _ = AppendMenuW(menu, MF_STRING, 4, &HSTRING::from(format!("Installer la version {version}")));
+            _ = AppendMenuW(menu, MF_STRING, 4, &HSTRING::from(tf!("Installer la version {version}", "Install version {version}")));
         }
-        _ = AppendMenuW(menu, MF_STRING, 3, w!("Paramètres"));
-        _ = AppendMenuW(menu, MF_STRING, 1, w!("Quitter Luciole"));
+        _ = AppendMenuW(menu, MF_STRING, 3, &HSTRING::from(t("Paramètres", "Settings")));
+        _ = AppendMenuW(menu, MF_STRING, 1, &HSTRING::from(t("Quitter Luciole", "Quit Luciole")));
         _ = SetForegroundWindow(owner); // sans quoi le menu ne se ferme pas au clic ailleurs
         match TrackPopupMenu(menu, TPM_RETURNCMD | align, at.x, at.y, None, owner, None).0 {
             1 => PostQuitMessage(0),
@@ -459,7 +467,7 @@ impl App {
                 (Some(base), Some(t)) if (base.w > 148) == wide => cards::music(base, t, now_ms()),
                 (Some(_), Some(t)) => cards::music(&cards::music_base(t, wide), t, now_ms()),
                 _ => {
-                    let nothing = Track { title: "Rien en lecture".into(), artist: "Spotify".into(), ..Default::default() };
+                    let nothing = Track { title: t("Rien en lecture", "Nothing playing").into(), artist: "Spotify".into(), ..Default::default() };
                     cards::music(&cards::music_base(&nothing, wide), &nothing, 0)
                 }
             },
@@ -627,7 +635,7 @@ impl App {
             News::Failed(card) => {
                 match self.failed.get_mut(card) {
                     Some(failed) => *failed = true,
-                    None if self.version == Version::Checking => self.version = Version::Broken("GitHub ne répond pas"),
+                    None if self.version == Version::Checking => self.version = Version::Broken(t("GitHub ne répond pas", "GitHub is not responding")),
                     None => {}
                 }
                 self.draw_panel();
@@ -713,7 +721,7 @@ impl App {
         self.expired = usage::expired(&self.ais, local_minutes());
         if let Some(p) = self.panel.as_mut().filter(|_| arrived) {
             p.state.wait = None;
-            p.state.note = Some((false, format!("{} est relié.", usage::SOURCES[source].name)));
+            p.state.note = Some((false, tf!("{} est relié.", "{} is linked.", usage::SOURCES[source].name)));
         }
         self.update(AI);
         self.draw_panel();
@@ -727,7 +735,7 @@ impl App {
         let saved = usage::save_key(source, Some(key));
         if let Some(p) = &mut self.panel {
             p.state.wait = None;
-            p.state.note = Some(if saved { (false, format!("Clé d’{} enregistrée.", usage::SOURCES[source].name)) } else { (true, "Impossible d’enregistrer la clé sur ce PC.".into()) });
+            p.state.note = Some(if saved { (false, tf!("Clé d’{} enregistrée.", "{} key saved.", usage::SOURCES[source].name)) } else { (true, t("Impossible d’enregistrer la clé sur ce PC.", "The key could not be saved on this PC.").into()) });
         }
         if saved {
             self.ais[source] = Default::default();
@@ -857,7 +865,7 @@ impl App {
             if self.panel.is_none() {
                 let area = work_area();
                 let instance = GetModuleHandleW(None).ok().map(Into::into);
-                let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, w!("Paramètres de Luciole"), WS_POPUP | WS_SYSMENU, (area.left + area.right) / 2, (area.top + area.bottom) / 2, 0, 0, None, None, instance, None) else { return };
+                let Ok(window) = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PANEL, PANEL, WS_POPUP | WS_SYSMENU, (area.left + area.right) / 2, (area.top + area.bottom) / 2, 0, 0, None, None, instance, None) else { return };
                 let state = Panel { startup: setup::startup(), gh: feeds::tool("gh").is_some(), ..Default::default() };
                 self.panel = Some(Open { window, state, zones: Vec::new(), wall: Vec::new(), apps: None });
                 _ = AddClipboardFormatListener(window);
@@ -929,15 +937,19 @@ impl App {
             let area = work_area();
             let x = ((old.left + old.right - image.pw) / 2).min(area.right - image.pw).max(area.left);
             let y = ((old.top + old.bottom - image.ph) / 2).min(area.bottom - image.ph).max(area.top);
-            let title = if p.state.tour.is_some() { w!("Bienvenue dans Luciole") } else { w!("Paramètres de Luciole") };
-            unsafe {
-                _ = SetWindowPos(p.window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                _ = SetWindowTextW(p.window, title);
-            }
+            unsafe { _ = SetWindowPos(p.window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+            self.entitle();
         }
         if let Some(p) = &mut self.panel {
             p.zones = zones;
         }
+    }
+
+    /// Le titre que Windows montre dans la barre des tâches.
+    fn entitle(&self) {
+        let Some(p) = &self.panel else { return };
+        let title = if p.state.tour.is_some() { t("Bienvenue dans Luciole", "Welcome to Luciole") } else { t("Paramètres de Luciole", "Luciole settings") };
+        unsafe { _ = SetWindowTextW(p.window, &HSTRING::from(title)) };
     }
 
     /// La souris bouge ou se relâche en tenant une carte de la disposition.
@@ -960,7 +972,7 @@ impl App {
             return;
         }
         if self.settings.save().is_err() && let Some(p) = &mut self.panel {
-            p.state.note = Some((true, "Impossible d’enregistrer sur ce PC.".into()));
+            p.state.note = Some((true, t("Impossible d’enregistrer sur ce PC.", "Could not save on this PC.").into()));
         }
         if self.settings.city != old.city {
             (self.weather, self.failed[WEATHER]) = (None, false);
@@ -1013,7 +1025,7 @@ impl App {
                     p.field.set(&login);
                     self.change(|s| s.github = login);
                 } else {
-                    p.note = Some((true, "Ce nom de compte n’est pas valable sur GitHub.".into()));
+                    p.note = Some((true, t("Ce nom de compte n’est pas valable sur GitHub.", "This is not a valid GitHub account name.").into()));
                 }
             }
             Action::Link(service) if p.wait.take() == Some(service) => {} // l'attente est annulée
@@ -1030,7 +1042,7 @@ impl App {
             Action::Forget(source) => {
                 (p.focus, p.forget, p.wait) = (None, None, None);
                 if usage::save_key(source, None) {
-                    p.note = Some((false, format!("La clé d’{} est effacée de ce PC.", usage::SOURCES[source].name)));
+                    p.note = Some((false, tf!("La clé d’{} est effacée de ce PC.", "The {} key has been erased from this PC.", usage::SOURCES[source].name)));
                     self.set_ai(source, Err(Failure::Missing));
                     _ = self.feeds.send(Ask::Ai(Some(source)));
                 }
@@ -1082,6 +1094,16 @@ impl App {
                 setup::set_startup(!p.startup);
                 p.startup = setup::startup();
             }
+            Action::Lang(lang) => {
+                lang.set();
+                p.note = None;
+                // Une panne déjà racontée le resterait dans l'autre langue.
+                if matches!(self.version, Version::Broken(_)) {
+                    self.version = Version::Unknown;
+                }
+                self.change(|s| s.lang = Some(lang));
+                self.entitle();
+            }
             Action::Gh => open("https://cli.github.com/"),
             Action::Check => {
                 self.version = Version::Checking;
@@ -1110,7 +1132,7 @@ impl App {
         self.draw_panel();
         let hub = self.hub.0 as isize;
         std::thread::spawn(move || {
-            let started = update::download(&update).and_then(|file| std::process::Command::new(file).current_dir(data_dir()).spawn().map_err(|_| "Windows a refusé de lancer la mise à jour"));
+            let started = update::download(&update).and_then(|file| std::process::Command::new(file).current_dir(data_dir()).spawn().map_err(|_| t("Windows a refusé de lancer la mise à jour", "Windows refused to start the update")));
             match started {
                 Ok(child) => unsafe { _ = AllowSetForegroundWindow(child.id()) },
                 Err(why) => publish(hub, News::Broken(why)),
@@ -1172,7 +1194,7 @@ impl App {
     fn linked(&mut self, link: (&'static str, String)) {
         if let Some(p) = &mut self.panel {
             p.state.wait = None;
-            p.state.note = Some((false, format!("{} est relié, lecture en cours.", link.0)));
+            p.state.note = Some((false, tf!("{} est relié, lecture en cours.", "{} is linked, reading it now.", link.0)));
         }
         self.use_link(link);
     }
@@ -1192,7 +1214,7 @@ impl App {
                     self.use_key(source, &key);
                     None
                 }
-                Some(Err(())) => Some("Ce n’est pas la bonne clé. Relis les étapes."),
+                Some(Err(())) => Some(t("Ce n’est pas la bonne clé. Relis les étapes.", "That is not the right key. Read the steps again.")),
                 None => return,
             },
             None => match feeds::calendar_link(&text) {
@@ -1200,7 +1222,7 @@ impl App {
                     self.linked(link);
                     None
                 }
-                None if feeds::wrong_link(&text) => Some("Ce n’est pas le bon lien. Reprends celui de l’étape 4."),
+                None if feeds::wrong_link(&text) => Some(t("Ce n’est pas le bon lien. Reprends celui de l’étape 4.", "That is not the right link. Use the one from step 4.")),
                 None => return,
             },
         };
@@ -1243,7 +1265,7 @@ impl App {
             if code == 22 && p.page == AGENDA {
                 match clipboard(window).as_deref().and_then(feeds::calendar_link) {
                     Some(link) => self.linked(link),
-                    None => p.note = Some((true, "Il n’y a pas de lien d’agenda dans le presse-papiers.".into())),
+                    None => p.note = Some((true, t("Il n’y a pas de lien d’agenda dans le presse-papiers.", "There is no calendar link in the clipboard.").into())),
                 }
                 self.draw_panel();
             }

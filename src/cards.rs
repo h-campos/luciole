@@ -2,6 +2,7 @@
 
 use crate::agenda::{self, Event};
 use crate::draw::{Canvas, DIM, HOT, INNER, Logo, OFF, ON, Weight::*, measure, wrap};
+use crate::lang::{Both, english, say, t, tf};
 use crate::usage::{Asleep, Failure, Money, SOURCES, Span, State, States, Usage, Window, shown};
 use crate::{AGENDA, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
@@ -60,16 +61,25 @@ fn week_number(day: i64, year: i64) -> i64 {
     (thursday - first) / 7 + 1
 }
 
-const MONTHS: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+/// Mois, de 1 à 12.
+fn month_name(month: i64) -> &'static str {
+    const MONTHS: [Both; 12] = [("janvier", "January"), ("février", "February"), ("mars", "March"), ("avril", "April"), ("mai", "May"), ("juin", "June"), ("juillet", "July"), ("août", "August"), ("septembre", "September"), ("octobre", "October"), ("novembre", "November"), ("décembre", "December")];
+    say(MONTHS[month as usize - 1])
+}
+
+/// Jour de la semaine, 0 pour lundi.
+fn day_name(day: i64) -> &'static str {
+    const DAYS: [Both; 7] = [("Lundi", "Monday"), ("Mardi", "Tuesday"), ("Mercredi", "Wednesday"), ("Jeudi", "Thursday"), ("Vendredi", "Friday"), ("Samedi", "Saturday"), ("Dimanche", "Sunday")];
+    say(DAYS[day.rem_euclid(7) as usize])
+}
 
 /// En large : le jour en toutes lettres et le mois en points, un par jour.
 fn month(c: &mut Canvas, m: &Moment) {
-    const DAYS: [&str; 7] = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"];
     let (year, month, day) = (i64::from(m.year), i64::from(m.month.clamp(1, 12)), i64::from(m.day));
     let first = agenda::days(year, month, 1);
     let next = if month == 12 { agenda::days(year + 1, 1, 1) } else { agenda::days(year, month + 1, 1) };
-    c.text(DAYS[m.weekday as usize % 7], 164.0, 29.0, 15.0, Semibold, ON, 0.0, 130.0);
-    c.text(&format!("{day} {}", MONTHS[month as usize - 1]), 164.0, 46.0, 12.0, Regular, DIM, 0.0, 130.0);
+    c.text(day_name(i64::from(m.weekday) + 6), 164.0, 29.0, 15.0, Semibold, ON, 0.0, 130.0);
+    c.text(&format!("{day} {}", month_name(month)), 164.0, 46.0, 12.0, Regular, DIM, 0.0, 130.0);
     for i in 0..next - first {
         let cell = agenda::weekday(first) + i;
         let (r, color) = match (i + 1).cmp(&day) {
@@ -79,13 +89,13 @@ fn month(c: &mut Canvas, m: &Moment) {
         };
         c.disc(168.0 + (cell % 7) as f32 * 12.0, 66.0 + (cell / 7) as f32 * 13.0, if cell % 7 > 4 && i + 1 != day { 1.8 } else { r }, color);
     }
-    c.text("sem.", 294.0, 119.0, 11.0, Regular, DIM, 1.0, 40.0);
+    c.text(t("sem.", "week"), 294.0, 119.0, 11.0, Regular, DIM, 1.0, 40.0);
     c.text(&week_number(first + day - 1, year).to_string(), 294.0, 134.0, 13.0, Semibold, ON, 1.0, 40.0);
 }
 
 pub fn clock(m: &Moment, wide: bool) -> Canvas {
-    const DAYS: [&str; 7] = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
-    const MONTHS: [&str; 12] = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+    const DAYS: [Both; 7] = [("dim.", "Sun"), ("lun.", "Mon"), ("mar.", "Tue"), ("mer.", "Wed"), ("jeu.", "Thu"), ("ven.", "Fri"), ("sam.", "Sat")];
+    const MONTHS: [Both; 12] = [("janv.", "Jan"), ("févr.", "Feb"), ("mars", "Mar"), ("avr.", "Apr"), ("mai", "May"), ("juin", "Jun"), ("juil.", "Jul"), ("août", "Aug"), ("sept.", "Sep"), ("oct.", "Oct"), ("nov.", "Nov"), ("déc.", "Dec")];
     let mut c = card(wide);
     if wide {
         month(&mut c, m);
@@ -100,7 +110,7 @@ pub fn clock(m: &Moment, wide: bool) -> Canvas {
     if wide {
         return c;
     }
-    let date = format!("{} {} {}", DAYS[m.weekday as usize % 7], m.day, MONTHS[(m.month as usize).clamp(1, 12) - 1]);
+    let date = format!("{} {} {}", say(DAYS[m.weekday as usize % 7]), m.day, say(MONTHS[(m.month as usize).clamp(1, 12) - 1]));
     c.text(&date, 74.0, 108.0, 11.0, Regular, DIM, 0.5, 100.0);
     c
 }
@@ -199,13 +209,62 @@ pub enum Sky {
     Storm,
 }
 
+/// Dessin et libellé pour un code météo de l'OMM.
+pub fn sky(code: i32, night: bool) -> (Sky, &'static str) {
+    let (sky, name) = match code {
+        0 if night => (Sky::Clear, ("Ciel clair", "Clear sky")),
+        0 => (Sky::Clear, ("Grand soleil", "Sunny")),
+        1 => (Sky::Clear, ("Peu nuageux", "Mostly clear")),
+        2 => (Sky::Partly, ("Éclaircies", "Partly cloudy")),
+        45 | 48 => (Sky::Fog, ("Brouillard", "Fog")),
+        51..=57 => (Sky::Rain, ("Bruine", "Drizzle")),
+        61..=65 => (Sky::Rain, ("Pluie", "Rain")),
+        66 | 67 => (Sky::Rain, ("Pluie verglaçante", "Freezing rain")),
+        71..=77 => (Sky::Snow, ("Neige", "Snow")),
+        80..=82 => (Sky::Rain, ("Averses", "Showers")),
+        85 | 86 => (Sky::Snow, ("Averses de neige", "Snow showers")),
+        95..=99 => (Sky::Storm, ("Orage", "Thunderstorm")),
+        _ => (Sky::Cloud, ("Couvert", "Cloudy")),
+    };
+    (sky, say(name))
+}
+
+/// Prochain changement de temps, à cette heure-là.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Next {
+    /// Il ne pleut pas, et rien n'est prévu.
+    Dry,
+    /// Pluie, neige ou orage à venir.
+    Falls(Sky, i64),
+    Stops(i64),
+    /// Il pleut, et cela dure.
+    Lasts,
+}
+
+impl Next {
+    fn text(self) -> String {
+        match self {
+            Self::Dry => t("pas de pluie prévue", "no rain expected").into(),
+            Self::Falls(sky, hour) => {
+                let what = match sky {
+                    Sky::Snow => t("neige", "snow"),
+                    Sky::Storm => t("orage", "storm"),
+                    _ => t("pluie", "rain"),
+                };
+                tf!("{what} à {hour} h", "{what} at {hour}:00")
+            }
+            Self::Stops(hour) => tf!("sec dès {hour} h", "dry from {hour}:00"),
+            Self::Lasts => t("jusqu’à demain", "until tomorrow").into(),
+        }
+    }
+}
+
 pub struct Weather {
     pub degrees: i32,
     pub night: bool,
-    pub sky: Sky,
-    pub label: &'static str,
-    /// Prochain changement : « pluie à 18 h », « sec dès 15 h »...
-    pub next: String,
+    /// Code de l'OMM, voir `sky`.
+    pub code: i32,
+    pub next: Next,
     /// Heure du premier relevé à venir, puis degrés et pluie ou neige, heure par heure.
     pub from: i64,
     pub hours: Vec<(i32, bool)>,
@@ -231,7 +290,7 @@ fn hours(c: &mut Canvas, w: &Weather) {
             c.disc(x, 109.0 - row as f32 * 7.2, r, color);
         }
         if i % 6 == 0 {
-            c.text(&format!("{} h", (w.from + i as i64) % 24), x - 3.0, 134.0, 11.0, Regular, DIM, 0.0, 40.0);
+            c.text(&tf!("{} h", "{}:00", (w.from + i as i64) % 24), x - 3.0, 134.0, 11.0, Regular, DIM, 0.0, 40.0);
         }
     }
 }
@@ -244,7 +303,7 @@ pub fn weather(w: Option<&Weather>, city: bool, wide: bool) -> Canvas {
     let Some(w) = w else {
         (0..171).for_each(|i| c.disc(20.0 + (i % 19) as f32 * 6.0, 14.0 + (i / 19) as f32 * 6.0, 0.7, OFF));
         c.digits("--", 18, 71, 5, 4, OFF);
-        let (title, detail) = if city { ("Météo", "en attente du réseau") } else { ("Choisis ta ville", "clique ici") };
+        let (title, detail) = if city { (t("Météo", "Weather"), t("en attente du réseau", "waiting for network")) } else { (t("Choisis ta ville", "Choose your city"), t("clique ici", "click here")) };
         c.text(title, 18.0, 122.0, 12.0, Regular, ON, 0.0, 112.0);
         c.text(detail, 18.0, 136.0, 11.0, Regular, DIM, 0.0, 116.0);
         return c;
@@ -252,7 +311,8 @@ pub fn weather(w: Option<&Weather>, city: bool, wide: bool) -> Canvas {
     if wide {
         hours(&mut c, w);
     }
-    let wet = matches!(w.sky, Sky::Rain | Sky::Snow | Sky::Storm);
+    let (sky, label) = sky(w.code, w.night);
+    let wet = matches!(sky, Sky::Rain | Sky::Snow | Sky::Storm);
     let lift = if wet { 7.0 } else { 0.0 };
     // Densité du nuage, puis de l'astre, en chaque point de la grille.
     let cloud = |x: f32, y: f32, dx: f32, k: f32| {
@@ -266,23 +326,23 @@ pub fn weather(w: Option<&Weather>, city: bool, wide: bool) -> Canvas {
     for row in 0..9 {
         for col in 0..19 {
             let (x, y) = (20.0 + col as f32 * 6.0, 14.0 + row as f32 * 6.0);
-            let (v, front) = match w.sky {
+            let (v, front) = match sky {
                 Sky::Clear => (star(x, y, 74.0, 25.0), 0.0),
                 Sky::Partly => (star(x, y, 98.0, 21.0), cloud(x, y + 2.0, -12.0, 0.92)),
                 Sky::Fog => (if row % 2 == 0 { 0.55 - ((x - 74.0) / 74.0).powi(2) + (col * 7 + row * 5) as f32 % 4.0 * 0.05 } else { 0.0 }, 0.0),
                 _ => (0.0, cloud(x, y, 0.0, 1.0)),
             };
             let v = if front > 0.0 { front } else { v };
-            let bolt = w.sky == Sky::Storm && matches!((col, row), (10, 3) | (9, 4) | (10, 4) | (8..=9, 5) | (8..=11, 6) | (9..=10, 7) | (9, 8));
+            let bolt = sky == Sky::Storm && matches!((col, row), (10, 3) | (9, 4) | (10, 4) | (8..=9, 5) | (8..=11, 6) | (9..=10, 7) | (9, 8));
             let drop = wet && row >= 7 && (26.0..=122.0).contains(&x);
             if bolt {
                 c.disc(x, y, 2.9, ON);
             } else if v > 0.0 {
-                let color = if front > 0.0 && matches!(w.sky, Sky::Partly | Sky::Storm) { 0x9a9aa2 } else if v > 0.3 { ON } else { 0x9a9aa2 };
+                let color = if front > 0.0 && matches!(sky, Sky::Partly | Sky::Storm) { 0x9a9aa2 } else if v > 0.3 { ON } else { 0x9a9aa2 };
                 c.disc(x, y, (1.0 + v * 3.4).min(2.7), color);
-            } else if drop && w.sky == Sky::Snow && (col + row) % 2 == 0 {
+            } else if drop && sky == Sky::Snow && (col + row) % 2 == 0 {
                 c.disc(x, y, 1.5, ON);
-            } else if drop && w.sky != Sky::Snow && (col + row) % 3 == 0 {
+            } else if drop && sky != Sky::Snow && (col + row) % 3 == 0 {
                 c.disc(x, y, 1.9, 0x9a9aa2);
             } else {
                 c.disc(x, y, 0.7, OFF);
@@ -290,8 +350,8 @@ pub fn weather(w: Option<&Weather>, city: bool, wide: bool) -> Canvas {
         }
     }
     c.digits(&format!("{}°", w.degrees), 18, 71, 5, 4, ON);
-    c.text(w.label, 18.0, 122.0, 12.0, Regular, ON, 0.0, 112.0);
-    c.text(&w.next, 18.0, 136.0, 11.0, Regular, DIM, 0.0, 112.0);
+    c.text(label, 18.0, 122.0, 12.0, Regular, ON, 0.0, 112.0);
+    c.text(&w.next.text(), 18.0, 136.0, 11.0, Regular, DIM, 0.0, 112.0);
     c
 }
 
@@ -341,9 +401,18 @@ fn clock_text(t: i64) -> String {
 
 fn delay(minutes: i64) -> String {
     match minutes {
-        ..60 => format!("dans {} min", minutes.max(1)),
-        _ => format!("dans {} h {:02}", minutes / 60, minutes % 60),
+        ..60 => tf!("dans {} min", "in {} min", minutes.max(1)),
+        _ => tf!("dans {} h {:02}", "in {} h {:02}", minutes / 60, minutes % 60),
     }
+}
+
+/// Titre d'un rendez-vous ; certains n'en ont pas.
+fn title(e: &Event) -> &str {
+    if e.title.is_empty() { t("Sans titre", "Untitled") } else { &e.title }
+}
+
+fn hours_text(e: &Event) -> String {
+    if e.all_day { t("Toute la journée", "All day").into() } else { tf!("{} à {}", "{} to {}", clock_text(e.start), clock_text(e.end)) }
 }
 
 /// Rendez-vous encore à venir ou en cours, dans l'ordre de la carte.
@@ -364,7 +433,6 @@ pub fn agenda_hit(state: &Agenda, now: i64, y: i32, wide: bool) -> Option<&'stat
 
 /// `now` : minutes locales depuis 1970, comme dans `agenda::Event`.
 pub fn agenda(state: &Agenda, now: i64, wide: bool) -> Canvas {
-    const DAYS: [&str; 7] = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
     let mut c = card(wide);
     let today = now.div_euclid(1440);
     let empty = Vec::new();
@@ -386,41 +454,43 @@ pub fn agenda(state: &Agenda, now: i64, wide: bool) -> Canvas {
     }
 
     let missing = match state {
-        Agenda::Missing => Some(("Aucun agenda relié", "à relier dans les paramètres")),
-        Agenda::Waiting => Some(("Agenda", "en attente du réseau")),
+        Agenda::Missing => Some((t("Aucun agenda relié", "No calendar linked"), t("à relier dans les paramètres", "link one in the settings"))),
+        Agenda::Waiting => Some((t("Agenda", "Calendar"), t("en attente du réseau", "waiting for the network"))),
         Agenda::Ready(..) => None,
     };
     if let Some((title, detail)) = missing {
-        header(&mut c, "Agenda", "");
+        header(&mut c, t("Agenda", "Calendar"), "");
         message(&mut c, title, detail);
         return c;
     }
 
     let next = upcoming(events, now);
     let detail = match timed.iter().find(|e| e.end > now || e.start >= now) {
-        _ if refused.is_some() => format!("{} à relier", refused.unwrap_or_default()),
-        Some(e) if e.start <= now => "en cours".into(),
+        _ if refused.is_some() => tf!("{} à relier", "{} to relink", refused.unwrap_or_default()),
+        Some(e) if e.start <= now => t("en cours", "now").into(),
         Some(e) => delay(e.start - now),
-        None if timed.is_empty() => "rien aujourd’hui".into(),
-        None => "journée finie".to_owned(),
+        None if timed.is_empty() => t("rien aujourd’hui", "nothing today").into(),
+        None => t("journée finie", "done for today").to_owned(),
     };
-    header(&mut c, "Agenda", if wide { &detail } else { "" });
+    header(&mut c, t("Agenda", "Calendar"), if wide { &detail } else { "" });
     if next.is_empty() {
-        let (title, detail) = if refused.is_some() { ("Agenda illisible", "Clique ici pour le relier de nouveau") } else { ("Rien de prévu", "sur les sept prochains jours") };
+        let (title, detail) = match refused {
+            Some(_) => (t("Agenda illisible", "Link refused"), t("Clique ici pour le relier de nouveau", "Click here to link it again")),
+            None => (t("Rien de prévu", "Nothing planned"), t("sur les sept prochains jours", "in the next seven days")),
+        };
         message(&mut c, title, detail);
     }
     if !wide {
         // Un seul rendez-vous, avec la place de le lire.
         if let Some(e) = next.first() {
             let day = e.start.div_euclid(1440).max(today);
-            let (first, second) = wrap(&e.title, 13.0, Semibold, 116.0);
+            let (first, second) = wrap(title(e), 13.0, Semibold, 116.0);
             let near = refused.is_some() || day == today && !e.all_day;
-            let when = if near { detail } else { ["Aujourd’hui", "Demain", DAYS[agenda::weekday(day) as usize]][(day - today).min(2) as usize].into() };
+            let when = if near { detail } else { [t("Aujourd’hui", "Today"), t("Demain", "Tomorrow"), day_name(agenda::weekday(day))][(day - today).min(2) as usize].into() };
             c.text(&when, 16.0, 81.0, 11.0, Regular, if refused.is_some() { HOT } else { DIM }, 0.0, 116.0);
             c.text(first, 16.0, 98.0, 13.0, Semibold, ON, 0.0, 116.0);
             c.text(second, 16.0, 114.0, 13.0, Semibold, ON, 0.0, 116.0);
-            let hours = if e.all_day { "Toute la journée".into() } else { format!("{} à {}", clock_text(e.start), clock_text(e.end)) };
-            c.text(&hours, 16.0, if second.is_empty() { 114.0 } else { 131.0 }, 11.0, Regular, DIM, 0.0, 116.0);
+            c.text(&hours_text(e), 16.0, if second.is_empty() { 114.0 } else { 131.0 }, 11.0, Regular, DIM, 0.0, 116.0);
         }
         return c;
     }
@@ -428,13 +498,13 @@ pub fn agenda(state: &Agenda, now: i64, wide: bool) -> Canvas {
         let top = 70.0 + i as f32 * 34.0;
         let day = e.start.div_euclid(1440).max(today);
         let title = match day - today {
-            0 => e.title.clone(),
-            1 => format!("Demain, {}", e.title),
-            _ => format!("{}, {}", DAYS[agenda::weekday(day) as usize], e.title),
+            0 => title(e).to_owned(),
+            1 => tf!("Demain, {}", "Tomorrow, {}", title(e)),
+            _ => format!("{}, {}", day_name(agenda::weekday(day)), title(e)),
         };
-        let (when, label) = if e.all_day { ("Toute la journée".into(), "Jour".into()) } else { (format!("{} à {}", clock_text(e.start), clock_text(e.end)), clock_text(e.start)) };
+        let label = if e.all_day { t("Jour", "Day").into() } else { clock_text(e.start) };
         let w = tag(&mut c, top + 5.0, &label, day == today && !e.all_day);
-        two_lines(&mut c, 16.0, top, 268.0 - w, &title, &when);
+        two_lines(&mut c, 16.0, top, 268.0 - w, &title, &hours_text(e));
     }
     c
 }
@@ -458,9 +528,9 @@ const ROWS: usize = 3;
 pub fn notifications(groups: &[Group], wide: bool) -> Canvas {
     let mut c = card(wide);
     let total: usize = groups.iter().map(|g| g.ids.len()).sum();
-    header(&mut c, "Notifications", &if wide { format!("{total} en attente") } else { String::new() });
+    header(&mut c, "Notifications", &if wide { tf!("{total} en attente", "{total} waiting") } else { String::new() });
     if groups.is_empty() {
-        message(&mut c, "Rien de nouveau", "Les prochaines arriveront ici");
+        message(&mut c, t("Rien de nouveau", "Nothing new"), t("Les prochaines arriveront ici", "New ones will show up here"));
     }
     for (i, g) in groups.iter().take(ROWS).enumerate() {
         let top = 39 + i as i32 * 33;
@@ -510,10 +580,10 @@ pub fn github(g: Option<&GitHub>, wide: bool) -> Canvas {
         c.disc(21.0 + (i / 7) as f32 * 10.5, 21.0 + (i % 7) as f32 * 8.0, if today { r.max(2.0) } else { r }, if today { HOT } else { color });
     }
     c.digits(&g.map_or("--".into(), |g| g.today.to_string()), 18, 84, 5, 4, if g.is_some() { ON } else { OFF });
-    c.text(if wide { "contributions aujourd’hui" } else { "contributions" }, 18.0, 133.0, 12.0, Regular, DIM, 0.0, if wide { 170.0 } else { 112.0 });
+    c.text(if wide { t("contributions aujourd’hui", "contributions today") } else { "contributions" }, 18.0, 133.0, 12.0, Regular, DIM, 0.0, if wide { 170.0 } else { 112.0 });
     if let Some(days) = g.filter(|_| wide).map(|g| streak(&g.levels)).filter(|d| *d > 1) {
-        c.text(&format!("{days} jours"), 292.0, 115.0, 15.0, Semibold, ON, 1.0, 90.0);
-        c.text("d’affilée", 292.0, 133.0, 12.0, Regular, DIM, 1.0, 90.0);
+        c.text(&tf!("{days} jours", "{days} days"), 292.0, 115.0, 15.0, Semibold, ON, 1.0, 90.0);
+        c.text(t("d’affilée", "in a row"), 292.0, 133.0, 12.0, Regular, DIM, 1.0, 90.0);
     }
     c
 }
@@ -537,58 +607,75 @@ fn peak(state: &State, now: i64) -> Option<(&'static str, u32)> {
 }
 
 fn lines(usage: &Usage, now: i64) -> Vec<Line> {
-    let window = |w: &Window| Line { name: w.span.name(), value: format!("{} %", part(w, now)), part: Some(part(w, now)), until: until(w, now) };
-    let money = usage.money.iter().map(|m| Line { name: if m.left { "Reste" } else { "Ce mois" }, value: price(m), part: None, until: String::new() });
+    let window = |w: &Window| Line { name: w.span.name(), value: percent(part(w, now)), part: Some(part(w, now)), until: until(w, now) };
+    let money = usage.money.iter().map(|m| Line { name: if m.left { t("Reste", "Left") } else { t("Ce mois", "This month") }, value: price(m), part: None, until: String::new() });
     usage.windows.iter().map(window).chain(money).collect()
+}
+
+fn percent(part: u32) -> String {
+    tf!("{part} %", "{part}%")
 }
 
 /// « 14,20 » ou « 1 240 » : les centimes ne comptent plus au-delà de cent.
 fn amount(n: f64) -> String {
+    let (point, thousands, million) = t((',', ' ', " M"), ('.', ',', "M"));
     let cents = (n * 100.0).round() as i64;
     let sign = if cents < 0 { "-" } else { "" };
     match cents.abs() {
-        c @ ..10_000 => format!("{sign}{},{:02}", c / 100, c % 100),
+        c @ ..10_000 => format!("{sign}{}{point}{:02}", c / 100, c % 100),
         c => match (c + 50) / 100 {
             n @ ..1000 => format!("{sign}{n}"),
-            n @ ..1_000_000 => format!("{sign}{} {:03}", n / 1000, n % 1000),
-            n => format!("{sign}{} M", n / 1_000_000),
+            n @ ..1_000_000 => format!("{sign}{}{thousands}{:03}", n / 1000, n % 1000),
+            n => format!("{sign}{}{million}", n / 1_000_000),
         },
     }
 }
 
 fn price(m: &Money) -> String {
-    format!("{} {}", amount(m.amount), m.sign)
+    let (amount, sign) = (amount(m.amount), m.sign);
+    match amount.strip_prefix('-') {
+        _ if !english() => format!("{amount} {sign}"),
+        Some(debt) => format!("-{sign}{debt}"),
+        None => format!("{sign}{amount}"),
+    }
 }
 
 /// « jusqu'à 17:40 », « jusqu'à lundi 9:00 », ou une date si c'est plus loin. Rien si la limite n'a pas commencé ou vient de finir.
 fn until(w: &Window, now: i64) -> String {
-    const DAYS: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
     let day = w.reset.div_euclid(1440);
     match w.reset.saturating_sub(now) {
         _ if w.reset == i64::MAX => String::new(),
         ..=0 => String::new(),
-        _ if matches!(w.span, Span::Session | Span::Day) => format!("jusqu’à {}", clock_text(w.reset)),
-        ..=10_080 => format!("jusqu’à {} {}", DAYS[agenda::weekday(day) as usize], clock_text(w.reset)),
+        _ if matches!(w.span, Span::Session | Span::Day) => tf!("jusqu’à {}", "until {}", clock_text(w.reset)),
+        ..=10_080 => {
+            let (day, time) = (day_name(agenda::weekday(day)), clock_text(w.reset));
+            if english() { format!("until {day} {time}") } else { format!("jusqu’à {} {time}", day.to_lowercase()) }
+        },
         _ => {
             let (_, month, day) = agenda::date(day);
-            format!("jusqu’au {day}{} {}", if day == 1 { "er" } else { "" }, MONTHS[month as usize - 1])
+            let (month, first) = (month_name(month), if day == 1 { "er" } else { "" });
+            if english() { format!("until {day} {month}") } else { format!("jusqu’au {day}{first} {month}") }
         }
     }
 }
 
+fn legend(m: &Money) -> &'static str {
+    if m.left { t("restants", "left") } else { t("ce mois", "this month") }
+}
+
 /// Une IA en deux mots : sa limite la plus entamée, ou sa somme.
 pub fn summary(usage: &Usage, now: i64) -> String {
-    let limit = usage.windows.iter().map(|w| (part(w, now), w.span.name())).max_by_key(|(p, _)| *p).map(|(p, name)| format!("{name} : {p} %"));
-    let money = usage.money.iter().map(|m| format!("{} {}", price(m), if m.left { "restants" } else { "ce mois" }));
+    let limit = usage.windows.iter().map(|w| (part(w, now), w.span.name())).max_by_key(|(p, _)| *p).map(|(p, name)| tf!("{name} : {}", "{name}: {}", percent(p)));
+    let money = usage.money.iter().map(|m| format!("{} {}", price(m), legend(m)));
     limit.into_iter().chain(money).collect::<Vec<_>>().join(", ")
 }
 
 /// Ce qui empêche de lire une IA, ou l'attente du premier relevé.
 fn trouble(state: &State) -> (&'static str, u32) {
     match state.failure {
-        Some(Failure::Refused) => ("clé refusée", HOT),
-        Some(_) => ("ne répond pas", DIM),
-        None => ("lecture…", DIM),
+        Some(Failure::Refused) => (t("clé refusée", "key refused"), HOT),
+        Some(_) => (t("ne répond pas", "no response"), DIM),
+        None => (t("lecture…", "reading…"), DIM),
     }
 }
 
@@ -617,14 +704,14 @@ fn gauge(c: &mut Canvas, x: f32, top: f32, line: &Line, end: f32) {
 
 /// Une somme en grand, avec sa légende.
 fn sum(c: &mut Canvas, x: f32, y: f32, m: &Money, max: i32) {
-    let text = amount(m.amount).replace(' ', "");
-    let cells: i32 = text.chars().map(|ch| match ch { ',' => 3, '-' => 4, _ => 6 }).sum::<i32>() - 1;
+    let text = amount(m.amount).replace(t(' ', ','), "");
+    let cells: i32 = text.chars().map(|ch| match ch { '.' => 2, ',' => 3, '-' => 4, _ => 6 }).sum::<i32>() - 1;
     let step = [4, 3].into_iter().find(|s| cells * s <= max).unwrap_or(2);
     match text.ends_with('M') {
         true => c.text(&price(m), x, y + 24.0, 22.0, Semibold, ON, 0.0, max as f32),
         false => c.digits(&text, x as i32, y as i32 + (4 - step) * 4, step, step - 1, ON),
     }
-    c.text(&format!("{} {}", m.sign, if m.left { "restants" } else { "ce mois" }), x, y + 50.0, 12.0, Regular, DIM, 0.0, max as f32);
+    c.text(&format!("{} {}", m.sign, legend(m)), x, y + 50.0, 12.0, Regular, DIM, 0.0, max as f32);
 }
 
 /// Deux anneaux, la première limite dehors et la suivante dedans, avec la part de la première au milieu.
@@ -682,7 +769,7 @@ fn row(c: &mut Canvas, x: f32, top: f32, w: f32, pitch: f32, (source, state): (u
     };
     let (peak, money) = (peak(state, now), state.usage.as_ref().and_then(|u| u.money.as_ref()));
     let value = match (peak, money) {
-        (Some((_, p)), _) => format!("{p} %"),
+        (Some((_, p)), _) => percent(p),
         (None, Some(m)) => price(m),
         (None, None) => "--".into(),
     };
@@ -696,7 +783,7 @@ fn row(c: &mut Canvas, x: f32, top: f32, w: f32, pitch: f32, (source, state): (u
                 c.text(name, x, top + 44.0, 11.0, Regular, DIM, 0.0, w);
             }
         }
-        (None, Some(m)) => c.text(if m.left { "restants" } else { "ce mois" }, x + w, top + under + 3.0, size - 2.0, Regular, DIM, 1.0, w),
+        (None, Some(m)) => c.text(legend(m), x + w, top + under + 3.0, size - 2.0, Regular, DIM, 1.0, w),
         (None, None) => {
             let (text, color) = trouble(state);
             c.text(text, x, top + under + 3.0, size - 2.0, Regular, color, 0.0, w);
@@ -709,8 +796,8 @@ pub fn ai(shown: &[(usize, &State)], now: i64, wide: bool) -> Canvas {
     let mut c = card(wide);
     let list = fitting(shown, now, wide);
     match list[..] {
-        [] => message(&mut c, "Aucune IA", "Relie celles que tu utilises."),
-        [(source, State { failure: Some(Failure::Refused), .. })] => message(&mut c, SOURCES[source].name, "Clé refusée. Clique pour la remplacer."),
+        [] => message(&mut c, t("Aucune IA", "No AI yet"), t("Relie celles que tu utilises.", "Link the ones you use.")),
+        [(source, State { failure: Some(Failure::Refused), .. })] => message(&mut c, SOURCES[source].name, t("Clé refusée. Clique pour la remplacer.", "Key refused. Click to replace it.")),
         [(source, state)] => {
             let name = SOURCES[source].name;
             let none = Usage::default();
@@ -720,7 +807,7 @@ pub fn ai(shown: &[(usize, &State)], now: i64, wide: bool) -> Canvas {
                     c.text(name, 16.0, 27.0, 13.0, Semibold, ON, 0.0, 116.0);
                     sum(&mut c, 16.0, 62.0, m, 116);
                     if wide {
-                        let (title, detail) = if m.left { ("Crédit restant", "sur ton compte") } else { ("Dépensé", "depuis le 1er du mois") };
+                        let (title, detail) = if m.left { (t("Crédit restant", "Credit left"), t("sur ton compte", "on your account")) } else { (t("Dépensé", "Spent"), t("depuis le 1er du mois", "since the 1st")) };
                         two_lines(&mut c, 166.0, 60.0, 128.0, title, detail);
                     }
                 }
@@ -803,13 +890,13 @@ pub fn ai_details(shown: &[(usize, &State)], now: i64) -> Canvas {
         c.text(name, 16.0, base, 13.0, Semibold, ON, 0.0, 120.0);
         let (note, color) = match (&state.usage, state.failure) {
             (Some(_), None) => ("", DIM),
-            (Some(_), _) => ("ne répond plus, dernier relevé connu", DIM),
+            (Some(_), _) => (t("ne répond plus, dernier relevé connu", "no response, last known reading"), DIM),
             _ => trouble(state),
         };
         if alone(lines) {
             let value = &lines[0].value;
             c.text(value, W - 16.0, base, 13.0, Semibold, ON, 1.0, 120.0);
-            let label = if note.is_empty() { lines[0].name } else { "Dernier relevé connu" };
+            let label = if note.is_empty() { lines[0].name } else { t("Dernier relevé connu", "Last known reading") };
             c.text(label, W - 24.0 - measure(value, 13.0, Semibold), base, 11.0, Regular, DIM, 1.0, 150.0);
         } else {
             c.text(note, W - 16.0, base, 11.0, Regular, color, 1.0, 220.0);
@@ -841,7 +928,7 @@ fn demo_ai(now: i64) -> States {
 /// Morceau d'exemple ; sa pochette est un simple dégradé, du rose au bleu.
 fn demo() -> Track {
     let cover = (0..COVER_CELLS as u32).map(|i| (255 - i / 41 * 5) << 16 | (90 + i % 41 * 3) << 8 | (150 + i / 41 * 2)).collect();
-    Track { title: "Nuit de marbre".into(), artist: "Les Cariatides".into(), cover: Some(cover), playing: true, position: 102_000, at: 1, stamp: 1, duration: 230_000, volume: Some(0.7) }
+    Track { title: t("Nuit de marbre", "Marble Night").into(), artist: t("Les Cariatides", "The Caryatids").into(), cover: Some(cover), playing: true, position: 102_000, at: 1, stamp: 1, duration: 230_000, volume: Some(0.7) }
 }
 
 /// Carte remplie d'un exemple, pour la présentation : au premier lancement, rien n'est encore relié. `now` : minute locale.
@@ -854,7 +941,7 @@ pub fn example(card: usize, now: i64, wide: bool) -> Canvas {
         CLOCK => clock(&Moment { year: 2026, hour: 14, minute: 32, weekday: 2, day: 22, month: 12 }, wide),
         WEATHER => {
             let hours = [8, 9, 9, 8, 7, 6, 5, 5, 4, 4, 3, 3, 2, 2, 3, 4, 6, 8].map(|d| (d, false)).to_vec();
-            weather(Some(&Weather { degrees: 8, night: false, sky: Sky::Partly, label: "Éclaircies", next: "pas de pluie prévue".into(), from: 14, hours }), true, wide)
+            weather(Some(&Weather { degrees: 8, night: false, code: 2, next: Next::Dry, from: 14, hours }), true, wide)
         }
         AGENDA => {
             // Le prochain rendez-vous est dans une demi-heure, ou à 9 h si la journée est finie.
@@ -865,11 +952,11 @@ pub fn example(card: usize, now: i64, wide: bool) -> Canvas {
                 _ => day + 1440 + 540,
             };
             let event = |after: i64, long: i64, title: &str| Event { start: next + after, end: next + after + long, title: title.into(), all_day: false, home: Event::GOOGLE };
-            agenda(&Agenda::Ready(vec![event(-150, 30, "Appel"), event(0, 45, "Point d’équipe"), event(120, 30, "Café avec Léa")], None), now, wide)
+            agenda(&Agenda::Ready(vec![event(-150, 30, t("Appel", "Call")), event(0, 45, t("Point d’équipe", "Team meeting")), event(120, 30, t("Café avec Léa", "Coffee with Lea"))], None), now, wide)
         }
         NOTIFICATIONS => {
             let group = |name: &str, logo, text: &str, n: u32| Group { name: name.into(), logo: Logo::Known(logo), from: None, text: text.into(), ids: (0..n).collect(), open: String::new() };
-            notifications(&[group("Discord", 0, "Théo : tu montes une game ce soir ?", 4), group("Slack", 1, "Léa a posté la maquette dans #produit", 12), group("Teams", 2, "Marc : on décale ?", 1)], wide)
+            notifications(&[group("Discord", 0, t("Théo : tu montes une game ce soir ?", "Theo: up for a game tonight?"), 4), group("Slack", 1, t("Léa a posté la maquette dans #produit", "Lea posted the mockup in #product"), 12), group("Teams", 2, t("Marc : on décale ?", "Marc: can we push it back?"), 1)], wide)
         }
         GITHUB => {
             let mut n = 7u32;
@@ -886,7 +973,10 @@ pub fn example(card: usize, now: i64, wide: bool) -> Canvas {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::lang::Lang;
     use crate::usage::Answer;
+
+    /// Les images anglaises ont le même nom, suivi de « -en ».
 
     pub fn save(name: &str, c: &Canvas) {
         let mut out = format!("P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", c.pw, c.ph).into_bytes();
@@ -895,7 +985,20 @@ pub mod tests {
             let un = |s: u32| if a == 0 { 0 } else { ((p >> s & 255) * 255 / a).min(255) as u8 };
             out.extend([un(16), un(8), un(0), a as u8]);
         }
-        std::fs::write(format!("target/{name}.pam"), out).unwrap();
+        std::fs::write(format!("target/{name}{}.pam", if english() { "-en" } else { "" }), out).unwrap();
+    }
+
+    /// Aucun texte de Luciole n'est coupé ; `known` : ceux des exemples, trop longs exprès.
+    pub fn nothing_cut(known: &[&str]) {
+        let cut: Vec<String> = crate::draw::CUT.take().into_iter().filter(|s| !known.iter().any(|k| s.contains(k))).collect();
+        assert!(cut.is_empty(), "coupé : {cut:#?}");
+    }
+
+    #[test]
+    fn apercus_anglais() {
+        Lang::English.set();
+        apercus();
+        apercus_flux();
     }
 
     #[test]
@@ -912,6 +1015,7 @@ pub mod tests {
         let odd = Track { title: "夜に駆ける 🎧 Любовь et un titre interminable".into(), artist: "Ünïcødé & Œuvre — ŁÓDŹ".into(), cover: None, playing: false, duration: 0, volume: Some(0.0), ..t };
         save("musique-extreme", &music(&music_base(&odd, true), &odd, 1));
         save("musique-extreme-une", &music(&music_base(&odd, false), &odd, 1));
+        nothing_cut(&["interminable", "Ünïcødé"]);
     }
 
     #[test]
@@ -945,13 +1049,19 @@ pub mod tests {
             save(&format!("agenda-vide-{}", 1 + i32::from(wide)), &agenda(&Agenda::Ready(vec![], None), at(0, 7, 0), wide));
             save(&format!("notifs-vide-{}", 1 + i32::from(wide)), &notifications(&[], wide));
         }
-        for (i, (sky, night, degrees, label, next)) in [(Sky::Clear, false, 27, "Grand soleil", "pas de pluie prévue"), (Sky::Clear, true, 3, "Ciel clair", "pluie à 5 h"), (Sky::Partly, false, 8, "Éclaircies", "pas de pluie prévue"), (Sky::Cloud, false, 5, "Couvert", "pluie à 18 h"), (Sky::Rain, false, 11, "Pluie", "sec dès 15 h"), (Sky::Snow, false, -12, "Neige", "sec dès 15 h"), (Sky::Storm, false, 19, "Orage", "sec dès 20 h"), (Sky::Fog, false, 0, "Brouillard", "pas de pluie prévue")].into_iter().enumerate() {
-            save(&format!("meteo{i}"), &weather(Some(&Weather { degrees, night, sky, label, next: next.into(), from: 14, hours: (0..18).map(|h| (degrees - (h - 4i32).pow(2) / 12, (5..9).contains(&h))).collect() }), true, false));
-            if i == 4 {
-                save("meteo4-deux", &weather(Some(&Weather { degrees, night, sky, label, next: next.into(), from: 14, hours: (0..18).map(|h| (degrees - (h - 4i32).pow(2) / 12, h < 1 || (5..9).contains(&h))).collect() }), true, true));
+        for (i, (code, night, degrees, next)) in [(0, false, 27, Next::Dry), (0, true, 3, Next::Falls(Sky::Rain, 5)), (2, false, 8, Next::Dry), (3, false, 5, Next::Falls(Sky::Snow, 18)), (61, false, 11, Next::Stops(15)), (71, false, -12, Next::Stops(15)), (95, false, 19, Next::Lasts), (45, false, 0, Next::Falls(Sky::Storm, 20)), (66, false, 1, Next::Stops(20)), (85, true, -1, Next::Lasts), (1, false, 12, Next::Dry), (51, false, 9, Next::Lasts), (80, false, 14, Next::Lasts)].into_iter().enumerate() {
+            for wide in [false, true] {
+                let hours = (0..18).map(|h| (degrees - (h - 4i32).pow(2) / 12, h < 1 && code > 50 || (5..9).contains(&h))).collect();
+                save(&format!("meteo{i}{}", if wide { "-deux" } else { "" }), &weather(Some(&Weather { degrees, night, code, next, from: 14, hours }), true, wide));
             }
         }
-        save("meteo8", &weather(None, true, false));
+        for wide in [false, true] {
+            save(&format!("meteo-attente-{}", 1 + i32::from(wide)), &weather(None, true, wide));
+            save(&format!("meteo-ville-{}", 1 + i32::from(wide)), &weather(None, false, wide));
+            save(&format!("agenda-attente-{}", 1 + i32::from(wide)), &agenda(&Agenda::Waiting, at(0, 14, 32), wide));
+            save(&format!("agenda-lien-{}", 1 + i32::from(wide)), &agenda(&Agenda::Missing, at(0, 14, 32), wide));
+        }
+        nothing_cut(&["interminable", "beaucoup de texte"]);
     }
 
     /// Toutes les compositions de la carte IA, d'aucune à huit, avec les chiffres les plus longs.
@@ -1016,6 +1126,11 @@ pub mod tests {
     #[test]
     fn sommes() {
         assert_eq!([0.0, -0.001, 0.42, 14.2, 99.994, 99.996, 412.5, 12480.0, -3.5, -1234.0, 2.5e6].map(amount), ["0,00", "0,00", "0,42", "14,20", "99,99", "100", "413", "12 480", "-3,50", "-1 234", "2 M"]);
+        let prices = || [(14.2, '$'), (-3.5, '$'), (12480.0, '¥')].map(|(amount, sign)| price(&Money { amount, left: true, sign }));
+        assert_eq!(prices(), ["14,20 $", "-3,50 $", "12 480 ¥"]);
+        Lang::English.set();
+        assert_eq!([14.2, 12480.0, -1234.0, 2.5e6].map(amount), ["14.20", "12,480", "-1,234", "2M"]);
+        assert_eq!(prices(), ["$14.20", "-$3.50", "¥12,480"]);
     }
 
     #[test]
@@ -1027,7 +1142,9 @@ pub mod tests {
         let end = |span, reset| until(&Window { span, used: 1, reset }, now);
         assert_eq!([end(Span::Session, now + 100), end(Span::Week, now + 1440), end(Span::Month, now + 9 * 1440), end(Span::Week, now), end(Span::Session, i64::MAX)], ["jusqu’à 11:40", "jusqu’à jeudi 10:00", "jusqu’au 1er janvier", "", ""]);
         // Les plus longues tiennent sous une barre et dans le détail.
-        for text in ["jusqu’à mercredi 17:40", "jusqu’au 28 septembre"] {
+        Lang::English.set();
+        assert_eq!([end(Span::Session, now + 100), end(Span::Week, now + 1440), end(Span::Month, now + 9 * 1440)], ["until 11:40", "until Thursday 10:00", "until 1 January"]);
+        for text in ["jusqu’à mercredi 17:40", "jusqu’au 28 septembre", "until Wednesday 17:40", "until 28 September"] {
             assert!(measure(text, 11.0, Regular) <= 120.0, "{text} : {}", measure(text, 11.0, Regular));
         }
     }

@@ -1,5 +1,5 @@
 # À chaque envoi sur main : tests, et si le numéro de version de Cargo.toml est nouveau,
-# fabrication de Luciole.exe et publication avec les notes de NOUVEAUTES.md.
+# fabrication de Luciole.exe et publication avec les notes de CHANGELOG.md.
 name: Version
 
 on:
@@ -45,8 +45,8 @@ jobs:
             echo "La version $v est déjà publiée."
             exit 0
           fi
-          awk -v v="## $v" '$0 == v { on = 1; next } /^## / { on = 0 } on' NOUVEAUTES.md > notes.md
-          grep -q '[^[:space:]]' notes.md || { echo "NOUVEAUTES.md ne dit rien de la version $v."; exit 1; }
+          awk -v v="## $v" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md ne dit rien de la version $v."; exit 1; }
           cargo "+$RUST" build --release --locked
           cp target/release/luciole.exe Luciole.exe
           gh release create "v$v" Luciole.exe --title "Luciole $v" --notes-file notes.md --target "$GITHUB_SHA"

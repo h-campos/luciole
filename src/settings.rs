@@ -1,12 +1,18 @@
 //! Paramètres choisis dans la fenêtre, gardés dans un petit fichier lisible : `%LOCALAPPDATA%\Luciole\parametres.txt`.
 //! Les liens d'agenda restent à part, dans `agenda.txt`.
 
+use crate::lang::{Lang, t};
 use crate::layout::Layout;
 use crate::usage::{Asleep, SOURCES};
 use crate::{AI, COUNT, data_dir};
 
-/// Nom de chaque carte, dans l'ordre de leurs numéros ; sert aussi dans le fichier.
+/// Nom de chaque carte dans le fichier, dans l'ordre de leurs numéros. Il ne dépend pas de la langue.
 pub const NAMES: [&str; COUNT] = ["Musique", "Heure", "Météo", "Agenda", "Notifications", "GitHub", "IA"];
+
+/// Nom de cette carte à l'écran.
+pub fn name(card: usize) -> &'static str {
+    t(NAMES[card], ["Music", "Clock", "Weather", "Calendar", "Notifications", "GitHub", "AI"][card])
+}
 
 /// Carte qui porte ce nom dans le fichier. Jusqu'à la 1.8, l'IA était toujours Claude.
 pub fn card(name: &str) -> Option<usize> {
@@ -33,6 +39,8 @@ pub struct Settings {
     /// Compte GitHub à suivre ; vide pour celui qui est connecté.
     pub github: String,
     pub asleep: Asleep,
+    /// Aucune tant qu'elle n'est pas choisie : celle de Windows.
+    pub lang: Option<Lang>,
     /// La présentation du premier lancement a été vue.
     pub welcomed: bool,
     /// Dernière version annoncée par une notification, pour ne le faire qu'une fois.
@@ -67,6 +75,7 @@ impl Settings {
                     s.muted = names.filter(|v| !v.is_empty() && *v != "Autres applications").map(String::from).collect();
                 }
                 "github" if valid_login(value) => s.github = value.into(),
+                "langue" => s.lang = Lang::ALL.into_iter().find(|lang| lang.name() == value),
                 "présentation" => s.welcomed = value == "vue",
                 "annoncée" => s.announced = value.into(),
                 "ville" => {
@@ -98,6 +107,7 @@ impl Settings {
             ("ville", city),
             ("github", self.github.clone()),
             ("ia éteintes", list(&SOURCES.each_ref().map(|s| s.name), &self.asleep.0)),
+            ("langue", self.lang.map_or("", Lang::name).into()),
             ("présentation", if self.welcomed { "vue" } else { "" }.into()),
             ("annoncée", self.announced.clone()),
         ];
@@ -123,7 +133,7 @@ mod tests {
         s.city = Some(City { name: "L’Haÿ-les-Roses".into(), region: "Val-de-Marne, France".into(), latitude: 48.78, longitude: 2.33 });
         s.github = "un-compte".into();
         s.layout = s.layout.resize([true; COUNT], (11, 6), 1, true).corner([true; COUNT], (11, 6), true, false);
-        (s.welcomed, s.announced) = (true, "1.2.0".into());
+        (s.welcomed, s.announced, s.lang) = (true, "1.2.0".into(), Some(Lang::English));
         s.asleep = Asleep([false; SOURCES.len()]);
         assert_eq!(Settings::parse(&s.write()), s);
         (s.asleep.0[0], s.asleep.0[7]) = (true, true);

@@ -1,95 +1,133 @@
-# Luciole
+<p align="center">
+  <img src="assets/banner.webp" width="100%" alt="Luciole, small widgets for your Windows desktop. On the right, a column of cards: music, clock, weather and calendar.">
+</p>
 
-De petits widgets posés sur le bureau de Windows : musique, heure, météo, agenda, notifications, GitHub et usage de tes IA.
+<p align="center">
+  Music, clock, weather, calendar, notifications, GitHub and AI usage, right on your desktop.<br>
+  Written in Rust to use almost nothing: about 6 MB of memory, and no CPU while nothing changes.
+</p>
 
-![Les cartes de Luciole sur le bureau, et sa fenêtre de bienvenue](assets/apercu.webp)
+<p align="center">
+  <a href="https://github.com/h-campos/luciole/releases/latest/download/Luciole.exe"><img src="assets/download.webp" width="266" alt="Download for Windows"></a>
+</p>
 
-## Installer
+<p align="center">
+  <sub>Free and open source. Windows 10 and 11, 64-bit. About 1 MB. In English and French.</sub>
+</p>
 
-1. Télécharge [**Luciole.exe**](https://github.com/h-campos/luciole/releases/latest/download/Luciole.exe).
-2. Lance-le. Il s'installe tout seul, sans droits d'administrateur, et ouvre une courte présentation.
-3. Choisis tes modules et règle-les. Tout reste modifiable ensuite.
+<p align="center">
+  <a href="assets/film.mp4"><img src="assets/film.webp" width="100%" alt="The presentation film: a firefly flies from card to card and lights them up, then the cards settle on the desktop."></a>
+</p>
 
-Windows peut afficher « Windows a protégé votre ordinateur », car le programme n'est pas signé. Clique sur « Informations complémentaires », puis sur « Exécuter quand même ».
+<p align="center">
+  <sub>Every card in this film is drawn by Luciole itself. <a href="assets/film.mp4">Watch it in full quality</a>.</sub>
+</p>
 
-Il faut Windows 11 ou Windows 10 en 64 bits. Luciole est testé sur Windows 11.
+## Install
 
-## Les modules
+1. Download [**Luciole.exe**](https://github.com/h-campos/luciole/releases/latest/download/Luciole.exe).
+2. Open it. It installs itself, without administrator rights, and starts a short introduction.
+3. Choose your modules and set them up. You can change everything later.
 
-| Module | Ce qu'il montre | Ce qu'il lui faut |
+Windows may say “Windows protected your PC”, because the program is not signed. Click “More info”, then “Run anyway”.
+
+Luciole needs a 64-bit version of Windows 10 or 11. It is tested on Windows 11.
+
+## Modules
+
+| Module | What it shows | What it needs |
 |---|---|---|
-| Musique | Pochette, lecture et volume, seulement quand un morceau est lancé | Spotify ou un autre lecteur |
-| Heure | L'heure et la date, et le mois en grande largeur | Rien |
-| Météo | Le temps qu'il fait et la pluie à venir, et les prochaines heures en grande largeur | Ta ville |
-| Agenda | Tes prochains rendez-vous | Ton agenda Google ou Outlook, relié depuis les paramètres |
-| Notifications | Les notifications des applications et des sites que tu choisis, seulement quand il y en a | L'accord de Windows |
-| GitHub | Tes contributions des onze dernières semaines, ou des vingt-six en grande largeur | L'outil [`gh`](https://cli.github.com), connecté à ton compte |
-| IA | Ce qu'il reste de tes abonnements, et ce que coûtent tes API | Au moins une IA reliée, voir plus bas |
+| Music | Cover, playback and volume, only while something plays | Spotify or another player |
+| Clock | Time and date, plus the month when it is wide | Nothing |
+| Weather | Current weather and coming rain, plus the next hours when it is wide | Your city |
+| Calendar | Your next events | Your Google or Outlook calendar, linked in the settings |
+| Notifications | Notifications from the apps and sites you choose, only when there are some | Windows’ permission |
+| GitHub | Your contributions over the last 11 weeks, or 26 when it is wide | The [`gh`](https://cli.github.com) tool, signed in |
+| AI | What is left of your plans, and what your APIs cost | At least one linked AI, see below |
 
-Un module désactivé ne coûte rien : ses informations ne sont plus relevées.
+A module that is off costs nothing: Luciole stops fetching its data.
 
-## Au quotidien
+![Luciole’s cards on the desktop, next to its welcome window](assets/apercu.webp)
 
-L'icône de Luciole est près de l'horloge, parfois rangée derrière la flèche `^`. Un clic dessus ouvre son menu, le même qu'un clic droit sur une carte : les paramètres, et « Quitter Luciole ». Pour la rouvrir, cherche « Luciole » dans le menu Démarrer.
+## Everyday use
 
-**Mises à jour.** Luciole regarde toutes les deux heures si une nouvelle version est sortie et te prévient. Elle ne télécharge et n'installe rien sans ton clic. Le numéro de version est dans les paramètres, en bas du menu, et la mise à jour se lance depuis la page « Général ».
+Luciole’s icon sits near the clock, sometimes behind the `^` arrow. Click it to open its menu, the same one you get by right-clicking a card: the settings, and “Quit Luciole”. To open it again, search for “Luciole” in the Start menu.
 
-**Disposition.** Dans les paramètres, la page « Disposition » montre ton écran en réduction : fais glisser les cartes où tu veux, et choisis le coin de l'écran. Pour qu'une carte prenne une ou deux colonnes, passe la souris dessus, ou ouvre la page de son module. Au clavier, `Tab` choisit une carte et les flèches la déplacent.
+**Language.** Luciole follows the language of Windows: French if Windows is in French, English otherwise. You can switch in the settings, on the “General” page.
 
-**Relier un agenda.** Dans les paramètres de Luciole, page « Agenda », clique sur « Relier » : un guide montre les étapes, et le lien est pris dès que tu le copies. La carte apparaît sur le bureau une fois l'agenda relié.
+**Layout.** In the settings, the “Layout” page shows a small version of your screen. Drag the cards where you want them, and pick a corner of the screen. To make a card one or two columns wide, hover over it, or open its module’s page. With the keyboard, `Tab` selects a card and the arrow keys move it.
 
-- Google : [paramètres de Google Agenda](https://calendar.google.com/calendar/r/settings), ton agenda sous « Paramètres de mes agendas », « Intégrer l'agenda », puis « Adresse secrète au format iCal ».
-- Outlook : [pro](https://outlook.office.com/calendar/) ou [perso](https://outlook.live.com/calendar/), la roue dentée, « Calendriers partagés », « Publier un calendrier » avec tous les détails, puis le lien ICS.
+**Updates.** Luciole checks for a new version every two hours and tells you when there is one. It downloads and installs nothing until you click. The version number is at the bottom of the settings menu, and updates start from the “General” page.
 
-Ce lien donne accès à ton agenda : ne le partage pas. Avec un compte professionnel ou scolaire, l'administrateur peut l'avoir bloqué.
+**Uninstall.** Windows settings, “Installed apps”, “Luciole”. Everything goes, including your settings, calendar links and keys.
 
-**Relier une IA.** Dans les paramètres de Luciole, page « IA », clique sur celles que tu utilises : un guide montre les étapes. La carte montre la limite la plus entamée de chacune. Arrête la souris dessus pour voir le détail, et clique sur une IA pour ouvrir sa page d'usage.
+### Link a calendar
 
-| IA | Ce qui s'affiche | Ce qu'il lui faut |
+In Luciole’s settings, open “Calendar” and click “Link”. A guide shows the steps, and Luciole picks up the link as soon as you copy it. The card appears on the desktop once a calendar is linked.
+
+- **Google**: [Google Calendar settings](https://calendar.google.com/calendar/r/settings), your calendar under “Settings for my calendars”, “Integrate calendar”, then “Secret address in iCal format”.
+- **Outlook**: [work](https://outlook.office.com/calendar/) or [personal](https://outlook.live.com/calendar/), the gear icon, “Shared calendars”, “Publish a calendar” with all details, then the ICS link.
+
+This link gives access to your calendar, so do not share it. On a work or school account, the administrator may have blocked it.
+
+### Link an AI
+
+In Luciole’s settings, open “AI” and click the ones you use. A guide shows the steps. The card shows the most used limit of each one. Hover over it for the details, and click an AI to open its usage page.
+
+| AI | What it shows | What it needs |
 |---|---|---|
-| Claude | Session et semaine | [Claude Code](https://claude.com/claude-code), connecté à ton compte |
-| ChatGPT | Les limites de Codex | [Codex](https://developers.openai.com/codex/cli), connecté à ton compte |
-| Copilot | Quota du mois | L'outil [`gh`](https://cli.github.com), connecté à ton compte |
-| Gemini | Les limites d'Antigravity | [Antigravity CLI](https://antigravity.google/docs/cli/install), connecté à ton compte |
-| API OpenAI | Dépense du mois | Une [clé admin](https://platform.openai.com/settings/organization/admin-keys) de l'organisation |
-| API Anthropic | Dépense du mois | Une [clé admin](https://platform.claude.com/keys/admin-keys) de l'organisation |
-| OpenRouter | Part du plafond de la clé, ou solde du compte | Une [clé](https://openrouter.ai/keys) |
-| DeepSeek | Solde du compte | Une [clé](https://platform.deepseek.com/api_keys) |
+| Claude | Session and week | [Claude Code](https://claude.com/claude-code), signed in |
+| ChatGPT | Codex limits | [Codex](https://developers.openai.com/codex/cli), signed in |
+| Copilot | Monthly quota | The [`gh`](https://cli.github.com) tool, signed in |
+| Gemini | Antigravity limits | [Antigravity CLI](https://antigravity.google/docs/cli/install), signed in |
+| OpenAI API | Spending this month | An organization [admin key](https://platform.openai.com/settings/organization/admin-keys) |
+| Anthropic API | Spending this month | An organization [admin key](https://platform.claude.com/keys/admin-keys) |
+| OpenRouter | Share of the key’s limit, or account balance | A [key](https://openrouter.ai/keys) |
+| DeepSeek | Account balance | A [key](https://platform.deepseek.com/api_keys) |
 
-Pour OpenAI et Anthropic, une clé ordinaire ne donne pas les dépenses. Une clé admin permet aussi de gérer l'organisation : Luciole ne s'en sert que pour lire la dépense. Le quota de Copilot vient d'une adresse que GitHub ne documente pas, et qui peut donc changer.
+For OpenAI and Anthropic, an ordinary key does not give access to spending. An admin key can also manage the organization: Luciole only uses it to read the spending. Copilot’s quota comes from an address that GitHub does not document, so it may change.
 
-**Désinstaller.** Paramètres de Windows, « Applications installées », « Luciole ». Tout est retiré, réglages, liens d'agenda et clés compris.
+## Privacy
 
-## Tes informations
+There is no account, no advertising and no analytics. Your settings, calendar links and keys stay on your PC, in `%LOCALAPPDATA%\Luciole`. Windows encrypts the keys, and only your Windows account can read them back. Luciole only contacts:
 
-Il n'y a ni compte, ni publicité, ni mesure d'audience. Tes réglages, tes liens d'agenda et tes clés restent sur ton PC, dans `%LOCALAPPDATA%\Luciole`. Les clés y sont chiffrées par Windows : seule ta session peut les relire. Luciole contacte seulement :
+- [Open-Meteo](https://open-meteo.com), for the weather and the city search;
+- Google or Outlook, with the calendar link you gave;
+- GitHub, for your contributions and for updates;
+- the AIs you linked, for your usage: through their official tool for a plan, or directly with your key for an API.
 
-- [Open-Meteo](https://open-meteo.com) pour la météo et la recherche de ville ;
-- Google ou Outlook, avec le lien d'agenda que tu as donné ;
-- GitHub, pour tes contributions et pour les mises à jour ;
-- les IA que tu as reliées, pour ton usage : à travers leur outil officiel pour un abonnement, ou directement avec ta clé pour une API.
+Luciole reads the clipboard only to find a calendar link or a key, while its guide is open and until the link or key arrives. It never saves the content of notifications, only the names of the apps and sites.
 
-Le presse-papiers n'est lu que pour y trouver un lien d'agenda ou une clé : pendant que son guide est ouvert, et jusqu'à ce que le lien ou la clé arrive. Le contenu des notifications n'est jamais enregistré ; Luciole retient seulement le nom des applications et des sites.
+## For developers
 
-## Pour les développeurs
-
-Luciole est écrit en Rust et dessine ses cartes lui-même, sans navigateur embarqué. Le but premier est de consommer le moins possible : quelques Mo de mémoire, un processeur presque toujours au repos et un programme de moins de 1 Mo.
+Luciole is written in Rust and draws its own cards, without an embedded browser. The first goal is to use as little as possible: a few MB of memory, a processor that is almost always idle, and a program of about 1 MB. The comments in the code are in French.
 
 ```powershell
 cargo build --release
 target\release\luciole.exe --ici
 ```
 
-`--ici` lance le programme sans l'installer. Sans cette option, il s'installe dans `%LOCALAPPDATA%\Programs\Luciole`. `--silencieux` installe sans ouvrir de fenêtre, et `--desinstaller` retire tout.
+`--ici` runs the program without installing it. Without it, Luciole installs itself in `%LOCALAPPDATA%\Programs\Luciole`. `--silencieux` installs without opening a window, and `--desinstaller` removes everything.
 
-Pour compiler sans Visual Studio, prends la version `stable-x86_64-pc-windows-gnullvm` de Rust. Les réglages nécessaires sont déjà dans `.cargo/config.toml`.
+To build without Visual Studio, use the `stable-x86_64-pc-windows-gnullvm` version of Rust. The settings it needs are already in `.cargo/config.toml`.
 
-**Tests.** `cargo test` lance les tests courants. Ceux marqués `ignore` utilisent le réseau ou le vrai bureau et se lancent un par un. Attention à `lien` : il remplace les liens d'agenda enregistrés.
+**Tests.** `cargo test` runs the usual tests. The ones marked `ignore` use the network or the real desktop, and run one at a time. Be careful with `lien`: it replaces the saved calendar links.
 
-**Outils.** `outils/mesure.py` mesure la mémoire et le processeur utilisés, `outils/icone.py` refait l'icône, `outils/apercu.py` refait l'image de cette notice, `outils/ailleurs.py` lance un essai dans une session Windows invisible, `outils/toast.ps1` envoie des notifications d'essai.
+**Texts.** Every text is written in both languages, side by side: `t("Bonjour", "Hello")`. The tests draw every page in French and in English, and fail if a text is cut off or overlaps another.
 
-**Publier une version.** Change le numéro dans `Cargo.toml`, ajoute la section correspondante dans `NOUVEAUTES.md`, puis envoie sur `main`. GitHub teste, compile et publie `Luciole.exe`. Les Luciole déjà installées le proposent dans les deux heures.
+**Tools.**
 
-## Licence
+| File | What it does |
+|---|---|
+| `outils/mesure.py` | Measures memory and CPU use |
+| `outils/film.py` | Makes the film, the banner and the download button again, from `outils/film.rs` |
+| `outils/apercu.py` | Makes the picture of the desktop again |
+| `outils/icone.py` | Makes the icon again |
+| `outils/ailleurs.py` | Runs a trial in an invisible Windows session |
+| `outils/toast.ps1` | Sends test notifications |
 
-Le code est sous [licence MIT](LICENSE). La police Geist est fournie sous licence OFL (`assets/geist-OFL.txt`). Les logos et les noms des autres applications appartiennent à leurs propriétaires.
+**Publish a version.** Change the number in `Cargo.toml`, add its section to `CHANGELOG.md`, and push to `main`. GitHub tests, builds and publishes `Luciole.exe`. Installed copies offer it within two hours.
+
+## License
+
+The code is under the [MIT license](LICENSE). The Geist font comes under the OFL license (`assets/geist-OFL.txt`). The logos and names of other apps belong to their owners.

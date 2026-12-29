@@ -11,13 +11,14 @@ use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI
 use windows::Win32::System::SystemInformation::GetSystemTime;
 use windows::core::HSTRING;
 
+use crate::lang::{Both, say};
 use crate::{agenda, data_dir, feeds, http, local_minutes};
 
 /// Ce qu'il faut pour lire une IA : un outil présent sur ce PC, ou une clé.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Access {
     /// Son fichier, et son nom.
-    Tool(&'static str, &'static str),
+    Tool(&'static str, Both),
     Key,
 }
 
@@ -40,10 +41,10 @@ pub const DEEPSEEK: usize = 7;
 
 /// Les abonnements d'abord, puis les API. Les noms servent aussi dans les fichiers.
 pub const SOURCES: [Source; COUNT] = [
-    Source { name: "Claude", access: Access::Tool("claude", "Claude Code"), page: "https://claude.ai/settings/usage" },
-    Source { name: "ChatGPT", access: Access::Tool("codex", "Codex"), page: "https://chatgpt.com/codex/settings/usage" },
-    Source { name: "Copilot", access: Access::Tool("gh", "l’outil gh"), page: "https://github.com/settings/copilot" },
-    Source { name: "Gemini", access: Access::Tool("agy", "Antigravity"), page: "https://antigravity.google/docs/cli/commands/usage" },
+    Source { name: "Claude", access: Access::Tool("claude", ("Claude Code", "Claude Code")), page: "https://claude.ai/settings/usage" },
+    Source { name: "ChatGPT", access: Access::Tool("codex", ("Codex", "Codex")), page: "https://chatgpt.com/codex/settings/usage" },
+    Source { name: "Copilot", access: Access::Tool("gh", ("l’outil gh", "the gh tool")), page: "https://github.com/settings/copilot" },
+    Source { name: "Gemini", access: Access::Tool("agy", ("Antigravity", "Antigravity")), page: "https://antigravity.google/docs/cli/commands/usage" },
     Source { name: "OpenAI", access: Access::Key, page: "https://platform.openai.com/usage" },
     Source { name: "Anthropic", access: Access::Key, page: "https://platform.claude.com/spending/cost" },
     Source { name: "OpenRouter", access: Access::Key, page: "https://openrouter.ai/activity" },
@@ -63,7 +64,7 @@ impl Span {
     const ALL: [Self; 5] = [Self::Session, Self::Day, Self::Week, Self::Month, Self::Limit];
 
     pub fn name(self) -> &'static str {
-        ["Session", "Jour", "Semaine", "Mois", "Limite"][self as usize]
+        say([("Session", "Session"), ("Jour", "Day"), ("Semaine", "Week"), ("Mois", "Month"), ("Limite", "Limit")][self as usize])
     }
 
     fn of(minutes: f64) -> Self {

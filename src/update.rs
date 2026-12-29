@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use windows::Data::Json::JsonObject;
 use windows::core::{HSTRING, h};
 
+use crate::lang::t;
 use crate::{data_dir, http};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -66,12 +67,12 @@ pub fn download(update: &Update) -> Result<PathBuf, &'static str> {
     let mut body = Vec::new();
     let status = http::get("github.com", &update.path, |b| body.extend_from_slice(b));
     if status.is_err() || status.is_ok_and(|s| s != 200) {
-        return Err("Le téléchargement n’a pas abouti");
+        return Err(t("Le téléchargement n’a pas abouti", "The download failed"));
     }
     if sha256(&body) != update.digest {
-        return Err("Fichier abîmé, il n’a pas été installé");
+        return Err(t("Fichier abîmé, il n’a pas été installé", "Damaged file, it was not installed"));
     }
-    std::fs::write(file(), body).map_err(|_| "Impossible d’écrire sur ce PC")?;
+    std::fs::write(file(), body).map_err(|_| t("Impossible d’écrire sur ce PC", "Could not write to this PC"))?;
     Ok(file())
 }
 

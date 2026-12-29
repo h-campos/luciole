@@ -15,6 +15,7 @@ use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
+use crate::lang::{t, tf};
 use crate::update::{SITE, VERSION, newer};
 use crate::{HUB, data_dir};
 
@@ -48,13 +49,13 @@ fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
 /// Installe cette version et la démarre. `quiet` : sans ouvrir de fenêtre ensuite.
 pub fn install(quiet: bool) {
     if let Err(e) = try_install(quiet) {
-        message(&format!("Luciole n’a pas pu s’installer.\n\n{e}"), MB_ICONERROR);
+        message(&tf!("Luciole n’a pas pu s’installer.\n\n{e}", "Luciole could not be installed.\n\n{e}"), MB_ICONERROR);
     }
 }
 
 fn try_install(quiet: bool) -> Result<()> {
     if !data_dir().is_absolute() {
-        return Err(Error::other("Le dossier de l’utilisateur est introuvable."));
+        return Err(Error::other(t("Le dossier de l’utilisateur est introuvable.", "The user folder could not be found.")));
     }
     let (target, installed) = (exe(), text(CARD, w!("DisplayVersion")));
     let folder = target.parent().unwrap_or(Path::new("."));
@@ -141,7 +142,7 @@ fn make_shortcut(exe: &Path) -> windows::core::Result<()> {
 }
 
 pub fn uninstall(quiet: bool) {
-    if !data_dir().is_absolute() || !quiet && message("Désinstaller Luciole ?\n\nTes paramètres, tes liens d’agenda et tes clés seront aussi effacés de ce PC.", MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if !data_dir().is_absolute() || !quiet && message(t("Désinstaller Luciole ?\n\nTes paramètres, tes liens d’agenda et tes clés seront aussi effacés de ce PC.", "Uninstall Luciole?\n\nYour settings, calendar links and keys will also be erased from this PC."), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return;
     }
     stop_running();

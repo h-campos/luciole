@@ -20,7 +20,8 @@ use windows::core::{HSTRING, Result, h};
 use crate::agenda;
 use crate::apps::{self, Names};
 use crate::draw::Logo;
-use crate::cards::{Agenda, GitHub, Group, HOURS, Sky, WEEKS, Weather};
+use crate::cards::{Agenda, GitHub, Group, HOURS, Next, WEEKS, Weather, sky};
+use crate::lang::t;
 use crate::origin::Store;
 use crate::settings::{City, Settings};
 use crate::panel::GENERAL;
@@ -208,47 +209,22 @@ fn fetch_json(host: &str, path: &str) -> Option<JsonObject> {
     JsonObject::Parse(&HSTRING::from(String::from_utf8_lossy(&body).as_ref())).ok()
 }
 
-/// Libellé et dessin pour un code météo de l'OMM.
-fn sky(code: i32, night: bool) -> (Sky, &'static str) {
-    match code {
-        0 => (Sky::Clear, if night { "Ciel clair" } else { "Grand soleil" }),
-        1 => (Sky::Clear, "Peu nuageux"),
-        2 => (Sky::Partly, "Éclaircies"),
-        45 | 48 => (Sky::Fog, "Brouillard"),
-        51..=57 => (Sky::Rain, "Bruine"),
-        61..=65 => (Sky::Rain, "Pluie"),
-        66 | 67 => (Sky::Rain, "Pluie verglaçante"),
-        71..=77 => (Sky::Snow, "Neige"),
-        80..=82 => (Sky::Rain, "Averses"),
-        85 | 86 => (Sky::Snow, "Averses de neige"),
-        95..=99 => (Sky::Storm, "Orage"),
-        _ => (Sky::Cloud, "Couvert"),
-    }
-}
-
 /// `codes` : une valeur par heure à partir de l'heure en cours (`hour`).
-fn outlook(current: i32, codes: &[i32], hour: i64) -> String {
+fn outlook(current: i32, codes: &[i32], hour: i64) -> Next {
     let wet = |c: i32| c >= 51;
-    let later = codes.iter().enumerate().skip(1).find(|(_, c)| wet(**c) != wet(current));
-    match later {
-        Some((i, _)) if wet(current) => format!("sec dès {} h", (hour + i as i64) % 24),
-        None if wet(current) => "jusqu’à demain".into(),
-        Some((i, c)) => {
-            let what = match sky(*c, false).0 {
-                Sky::Snow => "neige",
-                Sky::Storm => "orage",
-                _ => "pluie",
-            };
-            format!("{what} à {} h", (hour + i as i64) % 24)
-        }
-        None => "pas de pluie prévue".into(),
+    let later = codes.iter().enumerate().skip(1).find(|(_, c)| wet(**c) != wet(current)).map(|(i, c)| ((hour + i as i64) % 24, *c));
+    match (later, wet(current)) {
+        (Some((at, _)), true) => Next::Stops(at),
+        (None, true) => Next::Lasts,
+        (Some((at, code)), false) => Next::Falls(sky(code, false).0, at),
+        (None, false) => Next::Dry,
     }
 }
 
 /// Villes dont le nom ressemble à `name`, les plus grandes d'abord. `None` si le service ne répond pas.
 pub fn cities(name: &str) -> Option<Vec<City>> {
     let name: String = name.trim().bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    let json = fetch_json("geocoding-api.open-meteo.com", &format!("/v1/search?name={name}&count=4&language=fr&format=json"))?;
+    let json = fetch_json("geocoding-api.open-meteo.com", &format!("/v1/search?name={name}&count=4&language={}&format=json", t("fr", "en")))?;
     let Ok(list) = json.GetNamedArray(h!("results")) else { return Some(Vec::new()) };
     let city = |i| {
         let c = list.GetObjectAt(i).ok()?;
@@ -282,8 +258,7 @@ fn read_weather(settings: &Settings) -> Option<News> {
     let codes = list(h!("weather_code"))?;
     let hours = list(h!("temperature_2m"))?.into_iter().zip(codes.iter().map(|c| *c >= 51)).collect();
     let from = local_minutes() / 60 % 24;
-    let (sky, label) = sky(code, night);
-    Some(News::Weather(Weather { degrees: number(h!("temperature_2m"))?.round() as i32, night, sky, label, next: outlook(code, &codes, from), from, hours }))
+    Some(News::Weather(Weather { degrees: number(h!("temperature_2m"))?.round() as i32, night, code, next: outlook(code, &codes, from), from, hours }))
 }
 
 /// Emplacement d'un outil en ligne de commande, dans le PATH ou là où il s'installe d'habitude.
@@ -546,14 +521,15 @@ fn describe(item: &UserNotification, store: &OnceCell<Option<Store>>, names: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cards::Sky;
 
     #[test]
     fn prochaine_pluie() {
-        assert_eq!(outlook(3, &[3, 3, 61, 61], 16), "pluie à 18 h");
-        assert_eq!(outlook(3, &[3, 71], 23), "neige à 0 h");
-        assert_eq!(outlook(61, &[61, 61, 3], 13), "sec dès 15 h");
-        assert_eq!(outlook(61, &[61, 61], 13), "jusqu’à demain");
-        assert_eq!(outlook(2, &[2, 3], 13), "pas de pluie prévue");
+        assert_eq!(outlook(3, &[3, 3, 61, 61], 16), Next::Falls(Sky::Rain, 18));
+        assert_eq!(outlook(3, &[3, 71], 23), Next::Falls(Sky::Snow, 0));
+        assert_eq!(outlook(61, &[61, 61, 3], 13), Next::Stops(15));
+        assert_eq!(outlook(61, &[61, 61], 13), Next::Lasts);
+        assert_eq!(outlook(2, &[2, 3], 13), Next::Dry);
     }
 
     /// Relevés réels, hors des tests courants : `cargo test -- --ignored --nocapture reseau`.
@@ -564,7 +540,7 @@ mod tests {
         println!("{:?}", http::get("api.open-meteo.com", "/v1/forecast?latitude=48.85&longitude=2.35&current=temperature_2m", |b| size += b.len()));
         println!("{size} octets");
         let Some(News::Weather(w)) = read_weather(&Settings { city: Some(City { name: "Paris".into(), region: String::new(), latitude: 48.85, longitude: 2.35 }), ..Default::default() }) else { panic!("pas de météo") };
-        println!("{}° {} / {} / dès {} h : {:?}", w.degrees, w.label, w.next, w.from, w.hours);
+        println!("{}° {} / {:?} / dès {} h : {:?}", w.degrees, sky(w.code, w.night).1, w.next, w.from, w.hours);
         // Calendrier public des jours fériés français, au même format que le lien secret.
         let from = agenda::days(2026, 12, 20) * 1440;
         let mut parser = agenda::Parser::new("", agenda::Event::GOOGLE, from, from + 14 * 1440, to_local);
