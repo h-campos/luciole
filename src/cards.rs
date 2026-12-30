@@ -4,12 +4,12 @@ use crate::agenda::{self, Event};
 use crate::draw::{Canvas, DIM, HOT, INNER, Logo, OFF, ON, Weight::*, measure, wrap};
 use crate::lang::{Both, english, say, t, tf};
 use crate::usage::{Asleep, Failure, Money, SOURCES, Span, State, States, Usage, Window, shown};
-use crate::{AGENDA, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
+use crate::{AGENDA, AI, BATTERIES, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, PC, POMODORO, TODO, WEATHER, machine, pomodoro, tasks, year};
 
 pub const COVER_CELLS: usize = 41 * 41;
 
 /// Une carte vide, d'une ou deux colonnes.
-fn card(wide: bool) -> Canvas {
+pub fn card(wide: bool) -> Canvas {
     Canvas::card(if wide { 310 } else { 148 }, 148)
 }
 
@@ -62,13 +62,13 @@ fn week_number(day: i64, year: i64) -> i64 {
 }
 
 /// Mois, de 1 à 12.
-fn month_name(month: i64) -> &'static str {
+pub fn month_name(month: i64) -> &'static str {
     const MONTHS: [Both; 12] = [("janvier", "January"), ("février", "February"), ("mars", "March"), ("avril", "April"), ("mai", "May"), ("juin", "June"), ("juillet", "July"), ("août", "August"), ("septembre", "September"), ("octobre", "October"), ("novembre", "November"), ("décembre", "December")];
     say(MONTHS[month as usize - 1])
 }
 
 /// Jour de la semaine, 0 pour lundi.
-fn day_name(day: i64) -> &'static str {
+pub fn day_name(day: i64) -> &'static str {
     const DAYS: [Both; 7] = [("Lundi", "Monday"), ("Mardi", "Tuesday"), ("Mercredi", "Wednesday"), ("Jeudi", "Thursday"), ("Vendredi", "Friday"), ("Samedi", "Saturday"), ("Dimanche", "Sunday")];
     say(DAYS[day.rem_euclid(7) as usize])
 }
@@ -355,7 +355,7 @@ pub fn weather(w: Option<&Weather>, city: bool, wide: bool) -> Canvas {
     c
 }
 
-fn header(c: &mut Canvas, title: &str, detail: &str) {
+pub fn header(c: &mut Canvas, title: &str, detail: &str) {
     let right = c.w as f32 - 16.0;
     c.text(title, 16.0, 27.0, 13.0, Semibold, ON, 0.0, 140.0);
     c.text(detail, right, 27.0, 12.0, Regular, DIM, 1.0, 160.0);
@@ -368,7 +368,7 @@ fn two_lines(c: &mut Canvas, x: f32, top: f32, max: f32, title: &str, detail: &s
 }
 
 /// Un message à la place du contenu, sur deux ou trois lignes selon la largeur.
-fn message(c: &mut Canvas, title: &str, detail: &str) {
+pub fn message(c: &mut Canvas, title: &str, detail: &str) {
     let max = c.w as f32 - 32.0;
     let (first, second) = wrap(detail, 11.0, Regular, max);
     two_lines(c, 16.0, 70.0, max, title, first);
@@ -395,7 +395,7 @@ pub enum Agenda {
     Ready(Vec<Event>, Option<&'static str>),
 }
 
-fn clock_text(t: i64) -> String {
+pub fn clock_text(t: i64) -> String {
     format!("{}:{:02}", t.rem_euclid(1440) / 60, t % 60)
 }
 
@@ -612,7 +612,7 @@ fn lines(usage: &Usage, now: i64) -> Vec<Line> {
     usage.windows.iter().map(window).chain(money).collect()
 }
 
-fn percent(part: u32) -> String {
+pub fn percent(part: u32) -> String {
     tf!("{part} %", "{part}%")
 }
 
@@ -683,12 +683,13 @@ fn heat(part: Option<u32>) -> u32 {
     if part.is_some_and(|p| p >= 80) { HOT } else { ON }
 }
 
-fn bar(c: &mut Canvas, x: f32, y: f32, w: f32, r: f32, part: Option<u32>) {
+/// Une part en points, de la couleur `color`.
+pub fn bar(c: &mut Canvas, x: f32, y: f32, w: f32, r: f32, part: Option<u32>, color: u32) {
     let count = (w / 7.1) as u32;
     let step = (w - 2.0 * r - 0.4) / (count - 1) as f32;
     for dot in 0..count {
         let lit = part.is_some_and(|p| dot * 100 < p * count);
-        c.disc(x + r + 0.2 + dot as f32 * step, y, r, if lit { heat(part) } else { OFF });
+        c.disc(x + r + 0.2 + dot as f32 * step, y, r, if lit { color } else { OFF });
     }
 }
 
@@ -697,7 +698,7 @@ fn gauge(c: &mut Canvas, x: f32, top: f32, line: &Line, end: f32) {
     c.text(line.name, x, top + 13.0, 13.0, Semibold, ON, 0.0, 70.0);
     c.text(&line.value, x + 128.0, top + 13.0, 13.0, Semibold, heat(line.part), 1.0, 80.0);
     if line.part.is_some() {
-        bar(c, x, top + 27.0, 128.0, 2.3, line.part);
+        bar(c, x, top + 27.0, 128.0, 2.3, line.part, heat(line.part));
     }
     c.text(&line.until, x, top + end, 11.0, Regular, DIM, 0.0, 128.0);
 }
@@ -741,7 +742,7 @@ fn rings(c: &mut Canvas, name: &str, parts: &[Option<u32>]) {
 }
 
 /// Rangées par colonne, leur hauteur, et le haut de la première.
-fn rows(count: usize, wide: bool) -> (usize, f32, f32) {
+pub fn rows(count: usize, wide: bool) -> (usize, f32, f32) {
     match if wide { count.div_ceil(2) } else { count } {
         ..=2 => (2, 62.0, 16.0),
         3 => (3, 41.0, 18.0),
@@ -760,13 +761,24 @@ fn fitting<'a>(shown: &[(usize, &'a State)], now: i64, wide: bool) -> Vec<(usize
     list
 }
 
-/// Une IA parmi d'autres : son nom, sa limite la plus entamée, et la barre qui va avec.
-fn row(c: &mut Canvas, x: f32, top: f32, w: f32, pitch: f32, (source, state): (usize, &State), now: i64) {
+/// Un nom, sa valeur et sa barre, serrés selon la place. Renvoie la taille du texte et le milieu de la barre.
+#[allow(clippy::too_many_arguments)]
+pub fn meter(c: &mut Canvas, x: f32, top: f32, w: f32, pitch: f32, name: &str, value: &str, color: u32, part: Option<u32>) -> (f32, f32) {
     let (size, base, under, r) = match pitch as i32 {
         62 => (13.0, 13.0, 27.0, 2.3),
         41 => (13.0, 12.0, 25.0, 2.1),
         _ => (12.0, 11.0, 21.5, 1.7),
     };
+    c.text(name, x, top + base, size, Semibold, ON, 0.0, w - measure(value, size, Semibold) - 6.0);
+    c.text(value, x + w, top + base, size, Semibold, color, 1.0, w);
+    if part.is_some() {
+        bar(c, x, top + under, w, r, part, color);
+    }
+    (size, top + under)
+}
+
+/// Une IA parmi d'autres : son nom, sa limite la plus entamée, et la barre qui va avec.
+fn row(c: &mut Canvas, x: f32, top: f32, w: f32, pitch: f32, (source, state): (usize, &State), now: i64) {
     let (peak, money) = (peak(state, now), state.usage.as_ref().and_then(|u| u.money.as_ref()));
     let value = match (peak, money) {
         (Some((_, p)), _) => percent(p),
@@ -774,19 +786,17 @@ fn row(c: &mut Canvas, x: f32, top: f32, w: f32, pitch: f32, (source, state): (u
         (None, None) => "--".into(),
     };
     let color = if peak.is_none() && money.is_none() { DIM } else { heat(peak.map(|(_, p)| p)) };
-    c.text(SOURCES[source].name, x, top + base, size, Semibold, ON, 0.0, w - measure(&value, size, Semibold) - 6.0);
-    c.text(&value, x + w, top + base, size, Semibold, color, 1.0, w);
+    let (size, under) = meter(c, x, top, w, pitch, SOURCES[source].name, &value, color, peak.map(|(_, p)| p));
     match (peak, money) {
-        (Some((name, p)), _) => {
-            bar(c, x, top + under, w, r, Some(p));
+        (Some((name, _)), _) => {
             if pitch > 60.0 {
                 c.text(name, x, top + 44.0, 11.0, Regular, DIM, 0.0, w);
             }
         }
-        (None, Some(m)) => c.text(legend(m), x + w, top + under + 3.0, size - 2.0, Regular, DIM, 1.0, w),
+        (None, Some(m)) => c.text(legend(m), x + w, under + 3.0, size - 2.0, Regular, DIM, 1.0, w),
         (None, None) => {
             let (text, color) = trouble(state);
-            c.text(text, x, top + under + 3.0, size - 2.0, Regular, color, 0.0, w);
+            c.text(text, x, under + 3.0, size - 2.0, Regular, color, 0.0, w);
         }
     }
 }
@@ -904,7 +914,7 @@ pub fn ai_details(shown: &[(usize, &State)], now: i64) -> Canvas {
                 let y = base + 20.0 + n as f32 * 20.0;
                 c.text(line.name, 16.0, y, 12.0, Regular, DIM, 0.0, 54.0);
                 if line.part.is_some() {
-                    bar(&mut c, 74.0, y - 4.0, 92.0, 2.1, line.part);
+                    bar(&mut c, 74.0, y - 4.0, 92.0, 2.1, line.part, heat(line.part));
                 }
                 c.text(&line.value, 212.0, y, 12.0, Semibold, heat(line.part), 1.0, 130.0);
                 c.text(&line.until, W - 16.0, y, 11.0, Regular, DIM, 1.0, 120.0);
@@ -966,7 +976,12 @@ pub fn example(card: usize, now: i64, wide: bool) -> Canvas {
             };
             github(Some(&GitHub { levels: (0..WEEKS * 7 - 4).map(|_| level()).collect(), today: 31, login: String::new() }), wide)
         }
-        _ => ai(&shown(&demo_ai(now), &Asleep::default()), now, wide),
+        AI => ai(&shown(&demo_ai(now), &Asleep::default()), now, wide),
+        POMODORO => pomodoro::example(now, wide),
+        TODO => tasks::example(wide),
+        PC => machine::Load::example().draw(wide),
+        BATTERIES => machine::draw(&machine::example(), wide),
+        _ => year::draw(now.div_euclid(1440), None, wide),
     }
 }
 
@@ -1004,9 +1019,10 @@ pub mod tests {
     #[test]
     pub fn apercus() {
         let t = demo();
-        for (card, name) in ["musique", "horloge", "meteo", "agenda", "notifs", "github", "ia"].into_iter().enumerate() {
-            save(&format!("{name}-une"), &example(card, 872, false));
-            save(&format!("{name}-deux"), &example(card, 872, true));
+        for (card, name) in ["musique", "horloge", "meteo", "agenda", "notifs", "github", "ia", "pomodoro", "taches", "annee", "pc", "batteries"].into_iter().enumerate() {
+            let now = agenda::days(2026, 6, 10) * 1440 + 872;
+            save(&format!("{name}-une"), &example(card, now, false));
+            save(&format!("{name}-deux"), &example(card, now, true));
         }
         save("horloge", &clock(&Moment { year: 2026, hour: 14, minute: 32, weekday: 2, day: 22, month: 12 }, false));
         // Un mois sur six semaines, le dernier jour.

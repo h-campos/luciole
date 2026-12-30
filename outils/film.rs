@@ -21,7 +21,7 @@ use crate::layout::{self, Layout, Places};
 use crate::panel::{self, Action, Facts, Panel, Version};
 use crate::settings::{City, Settings};
 use crate::usage::{Failure, Span, State, States, Usage, Window};
-use crate::{AGENDA, AI, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
+use crate::{AGENDA, AI, CLOCK, COUNT, EXTRA, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
 
 const FPS: usize = 60;
 const W: f32 = 1920.0;
@@ -631,7 +631,8 @@ fn wallpaper(f: &mut Frame, power: f32, light: impl Fn(f32, f32) -> f32) {
 
 /// L'écran du bureau sans la barre des tâches, dans les mesures des cartes.
 const SCREEN: (f32, f32) = (W / FAR, H / FAR - 48.0);
-const ALL: [bool; COUNT] = [true; COUNT];
+/// Les modules allumés d'origine.
+const ALL: [bool; COUNT] = { let mut shown = [false; COUNT]; let mut c = 0; while c < EXTRA { shown[c] = true; c += 1; } shown };
 
 fn places(layout: &Layout) -> Places {
     layout.arrange(ALL, layout::grid(SCREEN.0, SCREEN.1))
@@ -672,7 +673,7 @@ fn tiles(percent: u32) -> Vec<Canvas> {
 fn window(p: &Panel, settings: &Settings, all: &[Canvas]) -> (Canvas, Vec<panel::Zone>) {
     let ais: States = std::array::from_fn(|_| State { usage: None, failure: Some(Failure::Missing) });
     set_scale(230);
-    panel::view(p, &Facts { settings, card: None, all, seen: ALL, screen: SCREEN, agenda: &Agenda::Waiting, linked: [true; 2], ais: &ais, login: None, failed: [false; COUNT], version: &Version::Current, apps: None })
+    panel::view(p, &Facts { settings, card: None, all, seen: ALL, screen: SCREEN, agenda: &Agenda::Waiting, linked: [true; 2], ais: &ais, login: None, failed: [false; COUNT], version: &Version::Current, apps: None, tasks: &Default::default(), batteries: &[], today: 0 })
 }
 
 /// Les notifications passent de la quatrième rangée à la première.
@@ -825,7 +826,7 @@ fn desk(f: &mut Frame, t: f32) {
     // Les cartes : l'agenda vient de la bande, les autres s'allument au passage de la luciole.
     let (before, plan) = (Layout::default(), planned());
     let shrink = in_out(ramp(t, DESK, DESK + 0.95)) * 0.6 + soft(ramp(t, DESK, DESK + 0.95)) * 0.4;
-    for card in (0..COUNT).filter(|_| t < FIGURES + 0.7) {
+    for card in (0..EXTRA).filter(|_| t < FIGURES + 0.7) {
         let wide = before.places[card].wide;
         let slot = corner(&before, card);
         let units = if wide { 310.0 } else { 148.0 };

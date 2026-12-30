@@ -29,7 +29,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         let at = |col, row, wide| Place { col, row, wide };
-        Self { left: false, bottom: false, places: [at(0, 0, true), at(1, 1, false), at(0, 1, false), at(0, 2, true), at(0, 3, true), at(1, 4, false), at(0, 4, false)] }
+        Self { left: false, bottom: false, places: [at(0, 0, true), at(1, 1, false), at(0, 1, false), at(0, 2, true), at(0, 3, true), at(1, 4, false), at(0, 4, false), at(1, 5, false), at(0, 6, true), at(0, 7, true), at(0, 5, false), at(0, 8, true)] }
     }
 }
 
@@ -241,8 +241,10 @@ impl Layout {
         (self.left, self.bottom) = (text.contains("gauche"), text.contains("bas"));
     }
 
-    /// Une place illisible garde sa valeur d'origine ; `arrange` écarte celles qui se recouvrent.
+    /// Une carte que le fichier ne connaît pas attend sous les autres. Une place illisible garde sa valeur d'origine ;
+    /// `arrange` écarte celles qui se recouvrent.
     pub fn read_places(&mut self, text: &str) {
+        let mut known = [false; COUNT];
         for part in text.split('|') {
             let words: Vec<&str> = part.split_whitespace().collect();
             if let [name, col, row, span] = words[..]
@@ -250,7 +252,11 @@ impl Layout {
                 && let (Ok(col @ 0..100), Ok(row @ 0..100), Ok(span @ 1..=2)) = (col.parse(), row.parse(), span.parse::<i32>())
             {
                 self.places[card] = Place { col, row, wide: span == 2 };
+                known[card] = true;
             }
+        }
+        if let Some(end) = (0..COUNT).filter(|c| known[*c]).map(|c| self.places[c].row + 1).max() {
+            (0..COUNT).filter(|c| !known[*c]).for_each(|c| (self.places[c].col, self.places[c].row) = (0, end));
         }
     }
 }
@@ -258,17 +264,19 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AGENDA, AI, CLOCK, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
+    use crate::{AGENDA, AI, BATTERIES, CLOCK, EXTRA, GITHUB, MUSIC, NOTIFICATIONS, PC, POMODORO, TODO, WEATHER, YEAR};
 
     const BIG: Grid = (11, 6);
-    const ALL: Shown = [true; COUNT];
+    const EVERY: Shown = [true; COUNT];
+    /// Les modules allumés d'origine.
+    const ALL: Shown = { let mut shown = [false; COUNT]; let mut c = 0; while c < EXTRA { shown[c] = true; c += 1; } shown };
 
     fn without(hidden: &[usize]) -> Shown {
-        from_fn(|c| !hidden.contains(&c))
+        from_fn(|c| c < EXTRA && !hidden.contains(&c))
     }
 
-    fn at(places: Places) -> [Option<(i32, i32)>; COUNT] {
-        places.map(|p| p.map(|p| (p.col, p.row)))
+    fn at(places: Places) -> [Option<(i32, i32)>; EXTRA] {
+        from_fn(|c| places[c].map(|p| (p.col, p.row)))
     }
 
     #[test]
@@ -280,6 +288,13 @@ mod tests {
         // Une petite carte dont la voisine est cachée se cale contre le bord.
         assert_eq!(l.arrange(without(&[WEATHER, AI]), BIG)[GITHUB], Some(Place { col: 0, row: 4, wide: false }));
         assert_eq!(l.arrange([false; COUNT], BIG), [None; COUNT]);
+        // Allumés, les autres modules se mettent à la suite, puis dans deux colonnes de plus.
+        let more = l.arrange(EVERY, BIG);
+        assert_eq!(at(more), at(l.arrange(ALL, BIG)));
+        assert_eq!([PC, POMODORO, TODO, YEAR, BATTERIES].map(|c| more[c].map(|p| (p.col, p.row))), [Some((0, 5)), Some((1, 5)), Some((2, 0)), Some((2, 1)), Some((2, 2))]);
+        let mut one = ALL;
+        one[TODO] = true;
+        assert_eq!(l.arrange(one, BIG)[TODO], Some(Place { col: 0, row: 5, wide: true }));
         // Un autre groupe ne bouge pas, et la pile s'est refermée quand l'heure et la météo l'ont quittée.
         let far = l.shift(ALL, BIG, CLOCK, (8, 3)).shift(ALL, BIG, WEATHER, (8, 5));
         assert_eq!((far.places[MUSIC].row, far.places[AGENDA].row, far.places[AI].row), (0, 1, 3));
@@ -307,7 +322,7 @@ mod tests {
         assert_eq!((up[AGENDA], up[CLOCK], up[WEATHER]), (Some((0, 1)), Some((1, 2)), Some((0, 2))));
         // Une petite sur une grande : l'échange est impossible, la grande est repoussée et rien ne se perd.
         let down = l.shift(ALL, BIG, CLOCK, (1, 0));
-        assert!(sound(&down.places.map(Some), BIG));
+        assert!(sound(&down.arrange(ALL, BIG), BIG) && down.arrange(ALL, BIG).iter().flatten().count() == EXTRA);
         assert_eq!(down.places[CLOCK], Place { col: 1, row: 0, wide: false });
         // Tout au bout, elle suit les autres qui remontent ; au loin, elle reste où on l'a lâchée, sans sortir de l'écran.
         let last = l.shift(ALL, BIG, MUSIC, (-4, 40)).places;
@@ -321,12 +336,13 @@ mod tests {
         // La météo passe de l'autre côté de l'heure, qui prend sa place au bord.
         let side = l.shift(ALL, BIG, WEATHER, (2, 1)).places;
         assert_eq!((side[CLOCK].col, side[WEATHER].col), (0, 1));
-        // N'importe quelle suite de gestes garde les sept cartes à l'écran, sans recouvrement.
+        // N'importe quelle suite de gestes garde toutes les cartes à l'écran, sans recouvrement.
         let (mut l, mut n) = (l, 7u32);
         for _ in 0..3000 {
             n = n.wrapping_mul(1103515245).wrapping_add(12345);
             let (card, a, b) = ((n >> 16) as usize % COUNT, (n >> 20) as i32 % 12, (n >> 24) as i32 % 7);
-            let shown = without(&[(n >> 9) as usize % 9]);
+            let gone = (n >> 9) as usize % (COUNT + 2);
+            let shown = from_fn(|c| c != gone);
             l = match n >> 28 {
                 0..=9 => l.shift(shown, BIG, card, (a, b)),
                 10..=12 => l.resize(shown, BIG, card, a > 5),
@@ -334,7 +350,7 @@ mod tests {
             };
             let seen = l.arrange(shown, BIG);
             assert!(sound(&seen, BIG) && seen.map(|p| p.is_some()) == shown);
-            assert!(sound(&l.arrange(ALL, BIG), BIG) && l.arrange(ALL, BIG).iter().all(Option::is_some));
+            assert!(sound(&l.arrange(EVERY, BIG), BIG) && l.arrange(EVERY, BIG).iter().all(Option::is_some));
         }
     }
 
@@ -352,7 +368,7 @@ mod tests {
         let there = l.corner(ALL, BIG, true, true);
         // La musique reste en haut du groupe et l'heure à gauche de la météo.
         assert_eq!((there.places[MUSIC].row, there.places[AI].row, there.places[CLOCK].col, there.places[WEATHER].col), (4, 0, 0, 1));
-        assert_eq!(there.corner(ALL, BIG, false, false), l);
+        assert_eq!(there.corner(ALL, BIG, false, false).arrange(ALL, BIG), l.arrange(ALL, BIG));
         // Une carte à l'écart ne prend pas le coin à la place des autres.
         let apart = l.shift(ALL, BIG, GITHUB, (6, 2)).corner(ALL, BIG, true, true);
         assert_eq!((apart.places[AI].col, apart.places[AI].row, apart.places[GITHUB].col, apart.places[GITHUB].row), (0, 0, 6, 2));
@@ -372,6 +388,11 @@ mod tests {
         l.read_places("Musique 3 a 2 | Inconnue 0 0 1 | Heure 200 0 1 | Météo 1 1 7 | n’importe quoi");
         assert_eq!(l, Layout::default());
         l.read_places("Musique 0 1 1 | Heure 0 1 1");
-        assert!(sound(&l.arrange(ALL, BIG), BIG));
+        assert!(sound(&l.arrange(EVERY, BIG), BIG));
+        // Les modules ajoutés depuis ne déplacent pas une carte rangée à l'écart.
+        let mut old = Layout::default();
+        old.read_places("Musique 0 0 2 | Heure 1 1 1 | Météo 0 1 1 | Agenda 0 2 2 | Notifications 0 3 2 | GitHub 1 4 1 | IA 0 8 1");
+        assert_eq!(old.arrange(ALL, (11, 12))[AI], Some(Place { col: 0, row: 8, wide: false }));
+        assert_eq!(old.places[TODO], Place { col: 0, row: 9, wide: true });
     }
 }

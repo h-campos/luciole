@@ -37,7 +37,8 @@ const GEMINI: usize = 3;
 pub const OPENAI: usize = 4;
 pub const ANTHROPIC: usize = 5;
 pub const OPENROUTER: usize = 6;
-pub const DEEPSEEK: usize = 7;
+#[cfg(test)]
+const DEEPSEEK: usize = 7;
 
 /// Les abonnements d'abord, puis les API. Les noms servent aussi dans les fichiers.
 pub const SOURCES: [Source; COUNT] = [

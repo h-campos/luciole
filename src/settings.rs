@@ -4,14 +4,16 @@
 use crate::lang::{Lang, t};
 use crate::layout::Layout;
 use crate::usage::{Asleep, SOURCES};
-use crate::{AI, COUNT, data_dir};
+use crate::pomodoro::Plan;
+use crate::year::Target;
+use crate::{AI, COUNT, EXTRA, agenda, data_dir};
 
 /// Nom de chaque carte dans le fichier, dans l'ordre de leurs numéros. Il ne dépend pas de la langue.
-pub const NAMES: [&str; COUNT] = ["Musique", "Heure", "Météo", "Agenda", "Notifications", "GitHub", "IA"];
+pub const NAMES: [&str; COUNT] = ["Musique", "Heure", "Météo", "Agenda", "Notifications", "GitHub", "IA", "Pomodoro", "Tâches", "Année", "PC", "Batteries"];
 
 /// Nom de cette carte à l'écran.
 pub fn name(card: usize) -> &'static str {
-    t(NAMES[card], ["Music", "Clock", "Weather", "Calendar", "Notifications", "GitHub", "AI"][card])
+    t(NAMES[card], ["Music", "Clock", "Weather", "Calendar", "Notifications", "GitHub", "AI", "Pomodoro", "To-do", "Year", "PC", "Batteries"][card])
 }
 
 /// Carte qui porte ce nom dans le fichier. Jusqu'à la 1.8, l'IA était toujours Claude.
@@ -27,7 +29,7 @@ pub struct City {
     pub longitude: f64,
 }
 
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub hidden: [bool; COUNT],
     /// Où est chaque carte, et dans quel coin de l'écran.
@@ -39,12 +41,35 @@ pub struct Settings {
     /// Compte GitHub à suivre ; vide pour celui qui est connecté.
     pub github: String,
     pub asleep: Asleep,
+    /// Durées du Pomodoro.
+    pub plan: Plan,
+    /// Date attendue par la carte Année.
+    pub target: Option<Target>,
     /// Aucune tant qu'elle n'est pas choisie : celle de Windows.
     pub lang: Option<Lang>,
     /// La présentation du premier lancement a été vue.
     pub welcomed: bool,
     /// Dernière version annoncée par une notification, pour ne le faire qu'une fois.
     pub announced: String,
+}
+
+impl Default for Settings {
+    /// Les modules ajoutés après coup sont éteints : ils ne s'invitent pas sur un bureau déjà rangé.
+    fn default() -> Self {
+        Self {
+            hidden: std::array::from_fn(|card| card >= EXTRA),
+            layout: Default::default(),
+            muted: Vec::new(),
+            city: None,
+            github: String::new(),
+            asleep: Default::default(),
+            plan: Default::default(),
+            target: None,
+            lang: None,
+            welcomed: false,
+            announced: String::new(),
+        }
+    }
 }
 
 impl Settings {
@@ -65,6 +90,15 @@ impl Settings {
             let named = |name: &str| value.split(',').any(|v| v.trim() == name);
             match key {
                 "cachées" => value.split(',').filter_map(|v| card(v.trim())).for_each(|card| s.hidden[card] = true),
+                "montrées" => value.split(',').filter_map(|v| card(v.trim())).for_each(|card| s.hidden[card] = false),
+                "pomodoro" => s.plan = Plan::read(value),
+                "date" => {
+                    let (date, name) = value.split_once('|').unwrap_or((value, ""));
+                    let numbers: Vec<i64> = date.trim().split('-').filter_map(|n| n.parse().ok()).collect();
+                    if let [y @ 1970..=9999, m @ 1..=12, d @ 1..=31] = numbers[..] {
+                        s.target = Some(Target { day: agenda::days(y, m, d), name: name.trim().into() });
+                    }
+                }
                 "ia éteintes" => s.asleep = Asleep(SOURCES.each_ref().map(|source| named(source.name))),
                 "coin" => s.layout.read_corner(value),
                 "places" => s.layout.read_places(value),
@@ -99,14 +133,22 @@ impl Settings {
         let clean = |s: &str| s.replace(['|', '\r', '\n'], " ");
         let city = self.city.as_ref().map_or(String::new(), |c| format!("{:.2} | {:.2} | {} | {}", c.latitude, c.longitude, clean(&c.name), clean(&c.region)));
         let [corner, places] = self.layout.write();
+        let date = self.target.as_ref().map_or(String::new(), |t| {
+            let (y, m, d) = agenda::date(t.day);
+            format!("{y}-{m:02}-{d:02} | {}", clean(&t.name))
+        });
         let lines = [
-            ("cachées", list(&NAMES, &self.hidden)),
+            ("cachées", list(&NAMES[..EXTRA], &self.hidden)),
+            // Éteints d'origine, ceux-là se notent quand on les allume.
+            ("montrées", list(&NAMES[EXTRA..], &self.hidden[EXTRA..].iter().map(|hidden| !hidden).collect::<Vec<_>>())),
             ("coin", corner),
             ("places", places),
             ("muettes", self.muted.iter().map(|m| clean(m)).collect::<Vec<_>>().join(" | ")),
             ("ville", city),
             ("github", self.github.clone()),
             ("ia éteintes", list(&SOURCES.each_ref().map(|s| s.name), &self.asleep.0)),
+            ("pomodoro", self.plan.write()),
+            ("date", date),
             ("langue", self.lang.map_or("", Lang::name).into()),
             ("présentation", if self.welcomed { "vue" } else { "" }.into()),
             ("annoncée", self.announced.clone()),
@@ -128,7 +170,9 @@ mod tests {
     fn aller_retour() {
         let mut s = Settings::default();
         assert_eq!(Settings::parse(&s.write()), s);
-        (s.hidden[0], s.hidden[6]) = (true, true);
+        (s.hidden[0], s.hidden[6], s.hidden[EXTRA + 1]) = (true, true, false);
+        s.plan.turn(0, true);
+        s.target = Some(Target { day: agenda::days(2027, 2, 14), name: "Ski".into() });
         s.muted = vec!["Discord".into(), "Machin, Truc & Cie".into()];
         s.city = Some(City { name: "L’Haÿ-les-Roses".into(), region: "Val-de-Marne, France".into(), latitude: 48.78, longitude: 2.33 });
         s.github = "un-compte".into();
@@ -148,6 +192,9 @@ mod tests {
         let old = Settings::parse("cachées = Musique, Claude\nplaces = Claude 1 1 2 | Heure 0 0 1");
         assert!(old.hidden[AI] && old.hidden[0] && old.layout.places[AI].wide);
         assert_eq!(old.asleep, Asleep::default());
+        // Un fichier d'avant les nouveaux modules : ils restent éteints, et attendent sous les autres cartes.
+        assert!(old.hidden[EXTRA..].iter().all(|hidden| *hidden) && old.layout.places[EXTRA..].iter().all(|p| p.row == 2));
+        assert_eq!(Settings::parse("date = 2027-13-40 | X\ndate = demain\nmontrées = Rien"), Settings::default());
         let s = Settings { city: Some(City { name: "a|b\nc".into(), region: String::new(), latitude: 1.0, longitude: 2.0 }), ..Default::default() };
         assert_eq!(Settings::parse(&s.write()).city.unwrap().name, "a b c");
     }

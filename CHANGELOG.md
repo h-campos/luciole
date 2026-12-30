@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.11.0
+
+- **Five new modules**, off to start with. Turn on the ones you like: each has its own page in the settings.
+- **Pomodoro**: work sessions with breaks. Click the card to start or pause, and Luciole tells you when to stop and when to get back to it. You choose the durations.
+- **To-do**: your tasks on the desktop. Click one to tick it off, and it leaves the next day.
+- **Year**: one dot for each day, and the days left before a date you choose.
+- **PC**: how busy the processor and the memory are.
+- **Batteries**: your laptop’s, and those of your Bluetooth devices when Windows knows their level.
+- **Even lighter**: Luciole no longer redraws the music and PC cards while windows cover them.
+
 ## 1.10.0
 
 - **English and French**: choose the language in the settings, on the “General” page, or at the start of the introduction. By default, Luciole follows the language of Windows.

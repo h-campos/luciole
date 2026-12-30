@@ -10,14 +10,18 @@ mod feeds;
 mod http;
 mod lang;
 mod layout;
+mod machine;
 mod media;
 mod origin;
 mod panel;
+mod pomodoro;
 mod settings;
 mod setup;
 mod shared;
+mod tasks;
 mod update;
 mod usage;
+mod year;
 #[cfg(test)]
 #[path = "../outils/film.rs"]
 mod film;
@@ -47,9 +51,12 @@ use cards::{Agenda, GitHub, Group, Hit, Moment, Track, Weather};
 use draw::Canvas;
 use feeds::Ask;
 use lang::{Lang, t, tf};
+use machine::{Battery, Load};
 use media::Event;
 use panel::{Action, Facts, GENERAL, LAYOUT, Move, Panel, Search, Version, Zone};
+use pomodoro::Pomodoro;
 use settings::{City, Settings};
+use tasks::Tasks;
 use usage::{Failure, States};
 
 const MARGIN: i32 = 14;
@@ -60,7 +67,14 @@ const AGENDA: usize = 3;
 const NOTIFICATIONS: usize = 4;
 const GITHUB: usize = 5;
 const AI: usize = 6;
-const COUNT: usize = 7;
+/// À partir d'ici, les modules sont éteints tant qu'on ne les choisit pas.
+const EXTRA: usize = 7;
+const POMODORO: usize = 7;
+const TODO: usize = 8;
+const YEAR: usize = 9;
+const PC: usize = 10;
+const BATTERIES: usize = 11;
+const COUNT: usize = 12;
 /// D'une case à la suivante : une carte fait 148 de haut, et 148 ou 310 de large.
 const STEP: i32 = 148 + MARGIN;
 /// Une musique en pause reste affichée cinq minutes, le temps de pouvoir la relancer.
@@ -73,6 +87,12 @@ const TICK_WATCH: usize = 3;
 const TICK_SEARCH: usize = 4;
 /// Clignotement du curseur dans un champ.
 const TICK_CARET: usize = 5;
+/// Prochain point du Pomodoro.
+const TICK_POMODORO: usize = 6;
+/// Relevé du processeur et de la mémoire.
+const TICK_LOAD: usize = 7;
+/// Un appareil vient d'être branché ou retiré : on attend que Windows ait fini.
+const TICK_DEVICES: usize = 8;
 const WM_NEWS: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
 /// Relancer Luciole alors qu'elle tourne ouvre ses paramètres.
@@ -96,6 +116,7 @@ enum News {
     Apps(Vec<apps::App>),
     /// Réponse d'une IA, par son rang dans `usage::SOURCES`.
     Usage(usize, usage::Answer),
+    Batteries(Vec<Battery>),
     /// Le relevé de cette carte n'a pas abouti.
     Failed(usize),
     /// Villes trouvées pour ce texte.
@@ -143,6 +164,14 @@ struct App {
     journal_state: Option<(u64, SystemTime)>,
     /// L'icône près de l'horloge est en place.
     tray: bool,
+    pomodoro: Pomodoro,
+    /// La dernière bulle annonçait la fin d'une séance ou d'une pause.
+    called: bool,
+    tasks: Tasks,
+    load: Load,
+    batteries: Vec<Battery>,
+    /// Le jour affiché.
+    today: i64,
     settings: Settings,
     failed: [bool; COUNT],
     panel: Option<Open>,
@@ -216,6 +245,12 @@ fn main() -> Result<()> {
             journal: feeds::journal(),
             journal_state: None,
             tray: show_tray(hub),
+            pomodoro: Pomodoro::load(),
+            called: false,
+            tasks: Tasks::load(local_minutes() / 1440),
+            load: Load::default(),
+            batteries: Vec::new(),
+            today: local_minutes() / 1440,
             settings,
             failed: [false; COUNT],
             panel: None,
@@ -266,14 +301,14 @@ fn show_tray(hub: HWND) -> bool {
     }
 }
 
-/// Annonce discrète d'une mise à jour ; un clic dessus ouvre la page qui permet de l'installer.
-fn announce(hub: HWND, version: &str) {
+/// Bulle de Windows près de l'horloge, avec ou sans son. L'application décide de ce que fait un clic dessus.
+fn announce(hub: HWND, title: &str, text: &str, sound: bool) {
     let mut icon = tray_icon(hub);
     icon.uFlags = NIF_INFO;
-    icon.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
+    icon.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME | if sound { NIIF_NONE } else { NIIF_NOSOUND };
     let put = |to: &mut [u16], text: &str| to.iter_mut().zip(text.encode_utf16()).for_each(|(to, c)| *to = c);
-    put(&mut icon.szInfoTitle, &tf!("Luciole {version} est disponible", "Luciole {version} is available"));
-    put(&mut icon.szInfo, t("Clique ici pour l’installer.", "Click here to install it."));
+    put(&mut icon.szInfoTitle, title);
+    put(&mut icon.szInfo, text);
     unsafe { _ = Shell_NotifyIconW(NIM_MODIFY, &icon) };
 }
 
@@ -281,8 +316,16 @@ fn announce(hub: HWND, version: &str) {
 fn show_menu(owner: HWND, at: POINT, align: TRACK_POPUP_MENU_FLAGS) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let mut version = None;
-        with_app(|a| version = a.update.as_ref().map(|u| u.version.clone()));
+        let (mut version, mut skip) = (None, None);
+        with_app(|a| {
+            version = a.update.as_ref().map(|u| u.version.clone());
+            skip = (owner == a.cards[POMODORO]).then(|| (a.pomodoro.next_name(), a.pomodoro.started()));
+        });
+        if let Some((next, started)) = skip {
+            _ = AppendMenuW(menu, MF_STRING, 5, &HSTRING::from(next));
+            _ = AppendMenuW(menu, if started { MF_STRING } else { MF_STRING | MF_GRAYED }, 6, &HSTRING::from(t("Tout recommencer", "Start over")));
+            _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        }
         if let Some(version) = version {
             _ = AppendMenuW(menu, MF_STRING, 4, &HSTRING::from(tf!("Installer la version {version}", "Install version {version}")));
         }
@@ -296,6 +339,8 @@ fn show_menu(owner: HWND, at: POINT, align: TRACK_POPUP_MENU_FLAGS) {
                 a.open_panel(GENERAL);
                 a.install_update();
             }),
+            5 => with_app(|a| a.focus(|p, plan, now| p.skip(plan, now))),
+            6 => with_app(|a| a.focus(|p, _, _| p.reset())),
             _ => {}
         }
         _ = DestroyMenu(menu);
@@ -434,6 +479,8 @@ impl App {
         }
         self.tick_minute();
         self.tick_second();
+        self.tick_pomodoro();
+        self.today = local_minutes() / 1440;
         self.expired = usage::expired(&self.ais, local_minutes());
         (0..COUNT).for_each(|card| self.show(card));
         self.arrange();
@@ -447,6 +494,7 @@ impl App {
                 NOTIFICATIONS => !self.groups.is_empty(),
                 AGENDA => !matches!(self.agenda, Agenda::Missing),
                 AI => !self.shown_ais().is_empty(),
+                BATTERIES => !self.batteries.is_empty(),
                 _ => true,
             }
     }
@@ -479,7 +527,12 @@ impl App {
             AGENDA => cards::agenda(&self.agenda, local_minutes(), wide),
             NOTIFICATIONS => cards::notifications(&self.groups, wide),
             GITHUB => cards::github(self.github.as_ref(), wide),
-            _ => cards::ai(&self.shown_ais(), local_minutes(), wide),
+            AI => cards::ai(&self.shown_ais(), local_minutes(), wide),
+            POMODORO => self.pomodoro.draw(&self.settings.plan, now_ms(), local_minutes(), wide),
+            TODO => self.tasks.draw(wide),
+            YEAR => year::draw(self.today, self.settings.target.as_ref(), wide),
+            PC => self.load.draw(wide),
+            _ => machine::draw(&self.batteries, wide),
         }
     }
 
@@ -492,6 +545,10 @@ impl App {
             NOTIFICATIONS => !self.groups.is_empty(),
             GITHUB => self.github.is_some(),
             AI => self.shown_ais().iter().any(|(_, s)| s.usage.is_some()),
+            POMODORO => self.pomodoro.started() || self.panel.as_ref().is_some_and(|p| p.state.page == LAYOUT),
+            TODO => !self.tasks.0.is_empty(),
+            PC => self.load.ready(),
+            BATTERIES => !self.batteries.is_empty(),
             _ => true,
         };
         if real { self.image(card, wide) } else { cards::example(card, local_minutes(), wide) }
@@ -548,8 +605,79 @@ impl App {
         unsafe { SetCoalescableTimer(Some(self.hub), TICK_MINUTE, left + 15, None, 100) };
     }
 
-    /// Surveille l'arrivée de notifications, sauf si leur carte est cachée.
-    fn watch_or_rest(&self) {
+    /// Une fenêtre recouvre entièrement cette carte : la redessiner ne servirait à rien. On regarde ses quatre coins et son milieu.
+    fn covered(&self, card: usize) -> bool {
+        let mut r = RECT::default();
+        unsafe { _ = GetWindowRect(self.cards[card], &mut r) };
+        let (dx, dy) = ((r.right - r.left) / 8, (r.bottom - r.top) / 8);
+        let middle = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let points = [middle, (r.left + dx, r.top + dy), (r.right - dx, r.top + dy), (r.left + dx, r.bottom - dy), (r.right - dx, r.bottom - dy)];
+        points.iter().all(|(x, y)| unsafe { WindowFromPoint(POINT { x: *x, y: *y }) } != self.cards[card])
+    }
+
+    /// Redessine une carte qui avance toute seule, si quelqu'un peut la voir.
+    fn refresh(&mut self, card: usize) {
+        let previewed = self.panel.as_ref().is_some_and(|p| p.state.page == card || !p.wall.is_empty());
+        if previewed || !self.covered(card) {
+            self.update(card);
+        }
+    }
+
+    /// Relève le processeur et la mémoire. Le premier relevé n'est qu'un point de départ : le suivant vient vite.
+    fn measure(&mut self) {
+        let first = !self.load.ready();
+        self.load.sample();
+        if first {
+            unsafe { SetCoalescableTimer(Some(self.hub), TICK_LOAD, if self.load.ready() { 5000 } else { 1000 }, None, 500) };
+        }
+        if self.load.ready() {
+            self.refresh(PC);
+        }
+    }
+
+    /// Un geste sur le Pomodoro, puis tout ce qui en découle.
+    fn focus(&mut self, act: impl FnOnce(&mut Pomodoro, &pomodoro::Plan, i64)) {
+        act(&mut self.pomodoro, &self.settings.plan, now_ms());
+        self.pomodoro.save();
+        self.update(POMODORO);
+        self.tick_pomodoro();
+    }
+
+    /// Fait avancer le minuteur, annonce la fin d'une séance, et prévoit le prochain réveil : aucun s'il est arrêté.
+    fn tick_pomodoro(&mut self) {
+        let (plan, now) = (self.settings.plan, now_ms());
+        let on = !self.settings.hidden[POMODORO];
+        if on && self.pomodoro.advance(&plan, now) {
+            self.pomodoro.save();
+            self.called = true;
+            let (title, text) = self.pomodoro.news(&plan);
+            announce(self.hub, title, &text, true);
+        }
+        unsafe {
+            match self.pomodoro.wait(&plan, now).filter(|_| on) {
+                Some(wait) => _ = SetCoalescableTimer(Some(self.hub), TICK_POMODORO, wait + 15, None, 100),
+                None => _ = KillTimer(Some(self.hub), TICK_POMODORO),
+            }
+        }
+    }
+
+    /// Enregistre la liste et la montre.
+    fn set_tasks(&mut self, edit: impl FnOnce(&mut Tasks, i64)) {
+        edit(&mut self.tasks, self.today);
+        if !self.tasks.save() && let Some(p) = &mut self.panel {
+            p.state.note = Some((true, t("Impossible d’enregistrer sur ce PC.", "Could not save on this PC.").into()));
+        }
+        self.update(TODO);
+    }
+
+    /// Règle les réveils sur les cartes allumées : l'arrivée de notifications, et la charge du PC.
+    fn watch_or_rest(&mut self) {
+        if self.settings.hidden[PC] {
+            unsafe { _ = KillTimer(Some(self.hub), TICK_LOAD) };
+            self.load = Load::default();
+        } else if !self.load.started() {
+            self.measure();
+        }
         unsafe {
             if self.settings.hidden[NOTIFICATIONS] {
                 _ = KillTimer(Some(self.hub), TICK_WATCH);
@@ -576,6 +704,14 @@ impl App {
         if expired != self.expired {
             self.expired = expired;
             self.update(AI);
+        }
+        let today = local_minutes() / 1440;
+        if self.tasks.settle(today) {
+            self.set_tasks(|_, _| {});
+        }
+        if today != self.today {
+            self.today = today;
+            self.update(YEAR);
         }
     }
 
@@ -607,6 +743,13 @@ impl App {
     fn hide_tip(&mut self) {
         if let Some(tip) = self.tip.take() {
             unsafe { _ = DestroyWindow(tip) };
+        }
+    }
+
+    /// Relit les batteries dans deux secondes, si leur carte est allumée.
+    fn devices(&self) {
+        if !self.settings.hidden[BATTERIES] {
+            unsafe { SetCoalescableTimer(Some(self.hub), TICK_DEVICES, 2000, None, 1000) };
         }
     }
 
@@ -646,7 +789,8 @@ impl App {
                 if let Some(u) = found.as_ref().filter(|u| u.version != self.settings.announced) {
                     self.settings.announced = u.version.clone();
                     _ = self.settings.save();
-                    announce(self.hub, &u.version);
+                    self.called = false;
+                    announce(self.hub, &tf!("Luciole {} est disponible", "Luciole {} is available", u.version), t("Clique ici pour l’installer.", "Click here to install it."), false);
                 }
                 self.update = found;
                 self.draw_panel();
@@ -684,6 +828,16 @@ impl App {
                 }
             }
             News::Usage(source, answer) => self.set_ai(source, answer),
+            News::Batteries(list) => {
+                if list != self.batteries {
+                    let was = self.visible(BATTERIES);
+                    self.batteries = list;
+                    self.update(BATTERIES);
+                    if was != self.visible(BATTERIES) {
+                        self.arrange();
+                    }
+                }
+            }
             News::Apps(list) => {
                 if let Some(p) = &mut self.panel {
                     p.apps = Some(list);
@@ -805,7 +959,9 @@ impl App {
             MUSIC => cards::music_hit(x, y, self.wide(MUSIC)).is_some(),
             NOTIFICATIONS => cards::notification_hit(y).is_some_and(|i| i < self.groups.len()),
             WEATHER => self.settings.city.is_none(),
-            AGENDA | GITHUB | AI => true,
+            AGENDA | GITHUB | AI | POMODORO | PC | BATTERIES => true,
+            TODO => tasks::hit(&self.tasks, x, y, self.wide(TODO)).is_some(),
+            YEAR => self.settings.target.is_none(),
             _ => false,
         }
     }
@@ -830,6 +986,25 @@ impl App {
                 }
             }
             GITHUB => open("https://github.com/"),
+            POMODORO => {
+                let skip = pomodoro::on_skip(x, y, self.wide(POMODORO));
+                self.focus(|p, plan, now| if skip { p.skip(plan, now) } else { p.toggle(plan, now) });
+            }
+            TODO => match tasks::hit(&self.tasks, x, y, self.wide(TODO)) {
+                Some(tasks::Hit::Task(i)) => self.set_tasks(|tasks, today| tasks.toggle(i, today)),
+                Some(tasks::Hit::Add) => {
+                    self.open_panel(TODO);
+                    // Prêt à écrire, sauf pendant la présentation.
+                    if let Some(p) = self.panel.as_mut().filter(|p| p.state.tour.is_none()) {
+                        p.state.focus = Some(Action::Field);
+                        self.blink(false, false);
+                    }
+                }
+                None => {}
+            },
+            YEAR if self.settings.target.is_none() => self.open_panel(YEAR),
+            PC => open("taskmgr.exe"),
+            BATTERIES => open(if self.batteries.iter().any(|b| !b.name.is_empty()) { "ms-settings:bluetooth" } else { "ms-settings:powersleep" }),
             AI => {
                 self.hide_tip();
                 // Le détail ne revient pas tant que la souris n'est pas sortie de la carte.
@@ -902,7 +1077,7 @@ impl App {
 
     fn draw_panel(&mut self) {
         let Some(p) = &self.panel else { return };
-        let all = p.state.tour == Some(panel::MODULES) || p.state.page == LAYOUT;
+        let all = panel::walled(p.state.tour) || p.state.page == LAYOUT;
         let wall = match all {
             true if p.wall.is_empty() => Some((0..COUNT).map(|card| self.tile(card)).collect()),
             true => None,
@@ -927,6 +1102,9 @@ impl App {
             failed: self.failed,
             version: &self.version,
             apps: p.apps.as_deref(),
+            tasks: &self.tasks,
+            batteries: &self.batteries,
+            today: self.today,
         };
         let (image, zones) = panel::view(&p.state, &facts);
         let mut old = RECT::default();
@@ -1009,7 +1187,40 @@ impl App {
                 }
                 None => {}
             },
-            Action::Turn(forward) => p.turn(forward, shown.apps.as_ref().map_or(0, Vec::len)),
+            Action::Turn(forward) if p.page == YEAR => p.month = Some(panel::month_of(p, &self.settings, self.today) + if forward { 1 } else { -1 }),
+            Action::Turn(forward) => p.turn(forward, if p.page == TODO { self.tasks.0.len() } else { shown.apps.as_ref().map_or(0, Vec::len) }),
+            Action::Knob(i, more) => self.change(|s| s.plan.turn(i, more)),
+            Action::Task(i) => self.set_tasks(|tasks, today| tasks.toggle(i, today)),
+            Action::Drop(i) => {
+                p.focus = None;
+                if i < self.tasks.0.len() {
+                    self.set_tasks(|tasks, _| _ = tasks.0.remove(i));
+                }
+            }
+            Action::Day(day) => {
+                let name = p.field.text.trim().to_owned();
+                self.change(|s| s.target = Some(year::Target { day, name }));
+            }
+            Action::NoDay => {
+                (p.focus, p.month) = (None, None);
+                p.field.set("");
+                self.change(|s| s.target = None);
+            }
+            Action::Apply if p.page == TODO => {
+                let text = std::mem::take(&mut p.field).text;
+                p.focus = Some(Action::Field); // de quoi enchaîner
+                if self.tasks.full() {
+                    p.field.set(&text);
+                    p.note = Some((true, t("La liste est pleine : coche ou retire une tâche.", "The list is full: check or remove a task.").into()));
+                } else if !text.trim().is_empty() {
+                    self.set_tasks(|tasks, _| _ = tasks.add(&text));
+                }
+            }
+            Action::Apply if p.page == YEAR => {
+                p.focus = None;
+                let name = p.field.text.trim().to_owned();
+                self.change(|s| if let Some(target) = &mut s.target { target.name = name });
+            }
             Action::City(i) => {
                 if let Search::Found(mut list) = std::mem::take(&mut p.search) && i < list.len() {
                     let city = list.swap_remove(i);
@@ -1163,8 +1374,8 @@ impl App {
                 p.focus = panel::next(&open.zones, p.page, p.focus, shift);
                 p.field.all = p.focus == Some(Action::Field);
             }
-            (VK_RETURN, Some(Action::Field)) if p.page == GITHUB => return self.act(Action::Apply),
-            (VK_RETURN, Some(Action::Field)) => return self.act(Action::City(0)),
+            (VK_RETURN, Some(Action::Field)) if p.page == WEATHER => return self.act(Action::City(0)),
+            (VK_RETURN, Some(Action::Field)) => return self.act(Action::Apply),
             (VK_RETURN | VK_SPACE, Some(action)) if !typing => return self.act(action),
             (VK_DOWN, Some(Action::Page(n))) if n < panel::LAST => self.act(Action::Page(n + 1)),
             (VK_UP, Some(Action::Page(n))) if n > 0 => self.act(Action::Page(n - 1)),
@@ -1338,13 +1549,33 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     match msg {
         WM_TIMER if wp.0 == TICK_MINUTE => with_app(|a| a.minute()),
         WM_TIMER if wp.0 == TICK_WATCH => with_app(|a| a.watch()),
-        WM_TIMER if wp.0 == TICK_SECOND => with_app(|a| a.show_music()),
+        WM_TIMER if wp.0 == TICK_SECOND => with_app(|a| {
+            a.refresh(MUSIC);
+            a.tick_second();
+        }),
+        WM_TIMER if wp.0 == TICK_POMODORO => with_app(|a| {
+            a.tick_pomodoro();
+            a.update(POMODORO);
+        }),
+        WM_TIMER if wp.0 == TICK_LOAD => with_app(|a| a.measure()),
+        WM_TIMER if wp.0 == TICK_DEVICES => with_app(|a| {
+            unsafe { _ = KillTimer(Some(hwnd), TICK_DEVICES) };
+            _ = a.feeds.send(Ask::Refresh(BATTERIES));
+        }),
+        // Un appareil arrive ou s'en va, ou le PC passe du secteur à sa batterie : ces annonces viennent par rafales.
+        WM_DEVICECHANGE => with_app(|a| a.devices()),
+        WM_POWERBROADCAST if wp.0 as u32 == PBT_APMPOWERSTATUSCHANGE => with_app(|a| a.devices()),
         WM_NEWS => with_app(|a| {
             let news = std::mem::take(&mut *INBOX.lock().unwrap());
             news.into_iter().for_each(|n| a.receive(n));
         }),
         WM_OPEN => with_app(|a| a.open_panel(GENERAL)),
-        WM_TRAY if lp.0 as u32 & 0xffff == NIN_BALLOONUSERCLICK => with_app(|a| a.open_panel(GENERAL)),
+        WM_TRAY if lp.0 as u32 & 0xffff == NIN_BALLOONUSERCLICK => with_app(|a| match a.called {
+            // La fin d'une pause se clique pour reprendre ; celle d'une séance se ferme.
+            true if a.pomodoro.waiting() => a.focus(|p, plan, now| p.toggle(plan, now)),
+            true => {}
+            false => a.open_panel(GENERAL),
+        }),
         // Clic droit, clic gauche ou clavier (Entrée, Espace) sur l'icône près de l'horloge.
         WM_TRAY if [WM_CONTEXTMENU, NIN_SELECT, NIN_SELECT | 1].contains(&(lp.0 as u32 & 0xffff)) => {
             show_menu(hwnd, POINT { x: wp.0 as i16 as i32, y: (wp.0 >> 16) as i16 as i32 }, TPM_BOTTOMALIGN)
@@ -1434,8 +1665,8 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             a.blink(false, false);
         }),
         WM_MOUSEWHEEL => with_app(|a| {
-            if let Some(p) = &mut a.panel && p.state.page == NOTIFICATIONS {
-                p.state.turn(((wp.0 >> 16) as i16) < 0, p.apps.as_ref().map_or(0, Vec::len));
+            if let Some(p) = &mut a.panel && [NOTIFICATIONS, TODO].contains(&p.state.page) {
+                p.state.turn(((wp.0 >> 16) as i16) < 0, if p.state.page == TODO { a.tasks.0.len() } else { p.apps.as_ref().map_or(0, Vec::len) });
                 a.draw_panel();
             }
         }),

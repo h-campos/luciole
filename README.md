@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  Music, clock, weather, calendar, notifications, GitHub and AI usage, right on your desktop.<br>
+  Music, clock, weather, calendar, to-do list, Pomodoro, AI usage and more, right on your desktop.<br>
   Written in Rust to use almost nothing: about 6 MB of memory, and almost no CPU.
 </p>
 
@@ -44,10 +44,17 @@ Luciole needs a 64-bit version of Windows 10 or 11. It is tested on Windows 11.
 | Notifications | Notifications from the apps and sites you choose, only when there are some | Windows’ permission |
 | GitHub | Your contributions over the last 11 weeks, or 26 when it is wide | The [`gh`](https://cli.github.com) tool, signed in |
 | AI | What is left of your plans, and what your APIs cost | At least one linked AI, see below |
+| Pomodoro * | The minutes left before your next break | Nothing |
+| To-do * | Your tasks, to tick off right on the desktop | Nothing |
+| Year * | A dot for each day of the year, and the days left before a date you choose | Nothing |
+| PC * | Processor and memory use | Nothing |
+| Batteries * | The laptop’s battery and those of your Bluetooth devices, only when there are some | Nothing |
+
+\* Off to start with. Turn them on in the introduction, or on their page in the settings.
 
 A module that is off costs nothing: Luciole stops fetching its data.
 
-![Luciole’s cards on the desktop, next to its welcome window](assets/apercu.webp)
+![Luciole’s twelve cards on a desktop](assets/apercu.webp)
 
 ## Everyday use
 
@@ -57,9 +64,13 @@ Luciole’s icon sits near the clock, sometimes behind the `^` arrow. Click it t
 
 **Layout.** In the settings, the “Layout” page shows a small version of your screen. Drag the cards where you want them, and pick a corner of the screen. To make a card one or two columns wide, hover over it, or open its module’s page. With the keyboard, `Tab` selects a card and the arrow keys move it.
 
+**Pomodoro.** Click the card to start, pause or resume. After 25 minutes, Luciole tells you and the break starts by itself; the next session waits for your click. Right-click the card to skip a step or start over. The durations are in the settings.
+
+**To-do.** Click a task to tick it off. It leaves the card the next day. The “+” button opens the list, where you can add and remove tasks.
+
 **Updates.** Luciole checks for a new version every two hours and tells you when there is one. It downloads and installs nothing until you click. The version number is at the bottom of the settings menu, and updates start from the “General” page.
 
-**Uninstall.** Windows settings, “Installed apps”, “Luciole”. Everything goes, including your settings, calendar links and keys.
+**Uninstall.** Windows settings, “Installed apps”, “Luciole”. Everything goes, including your settings, to-do list, calendar links and keys.
 
 ### Link a calendar
 
@@ -89,7 +100,7 @@ For OpenAI and Anthropic, an ordinary key does not give access to spending. An a
 
 ## Privacy
 
-There is no account, no advertising and no analytics. Your settings, calendar links and keys stay on your PC, in `%LOCALAPPDATA%\Luciole`. Windows encrypts the keys, and only your Windows account can read them back. Luciole only contacts:
+There is no account, no advertising and no analytics. Your settings, to-do list, calendar links and keys stay on your PC, in `%LOCALAPPDATA%\Luciole`. Windows encrypts the keys, and only your Windows account can read them back. Luciole only contacts:
 
 - [Open-Meteo](https://open-meteo.com), for the weather and the city search;
 - Google or Outlook, with the calendar link you gave;

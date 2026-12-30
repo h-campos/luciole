@@ -10,19 +10,25 @@ use crate::draw::{Canvas, DIM, HOT, OFF, ON, Weight::*, measure, mix};
 use crate::update::VERSION;
 use crate::settings::{City, Settings, name};
 use crate::usage::{Access, Failure, SOURCES, States, shown as shown_ais};
-use crate::{AGENDA, AI, CLOCK, COUNT, GITHUB, MUSIC, NOTIFICATIONS, WEATHER};
+use crate::machine::Battery;
+use crate::tasks::{Tasks, check};
+use crate::{AGENDA, AI, BATTERIES, CLOCK, COUNT, EXTRA, GITHUB, MUSIC, NOTIFICATIONS, PC, POMODORO, TODO, WEATHER, YEAR, agenda as dates, cards, year};
 
 /// Les paramètres sont en largeur, avec un menu ; la présentation est en hauteur, une étape à la fois.
-const SETTINGS: (i32, i32) = (600, 500);
+const SETTINGS: (i32, i32) = (600, 560);
 const TOUR: (i32, i32) = (440, 560);
 /// Le choix des modules est plus large : toutes les cartes y sont, à leur vraie taille.
 const WALL: (i32, i32) = (860, 560);
 /// Applications par page.
 const CHIPS: usize = 8;
+/// Tâches par page, et leur hauteur.
+const LINES: usize = 6;
+const LINE: f32 = 28.0;
 /// Hauteur d'une rangée d'applications.
 const PITCH: f32 = 40.0;
-/// Rang de cette étape.
+/// Rang de cette étape, et de la suivante avec les autres modules.
 pub const MODULES: usize = 1;
+pub const MORE: usize = 2;
 /// Les pages de l'application, dans l'ordre du menu, après celles des modules.
 pub const LAYOUT: usize = COUNT;
 pub const GENERAL: usize = COUNT + 1;
@@ -46,8 +52,16 @@ pub enum Action {
     Show(usize),
     /// Affiche ou tait les notifications d'une application de la liste.
     App(usize),
-    /// Page suivante ou précédente de cette liste.
+    /// Page suivante ou précédente de cette liste, ou mois du calendrier.
     Turn(bool),
+    /// Un cran de plus ou de moins pour une durée du Pomodoro.
+    Knob(usize, bool),
+    /// Coche une tâche, ou la retire.
+    Task(usize),
+    Drop(usize),
+    /// Choisit le jour attendu par la carte Année, ou l'oublie.
+    Day(i64),
+    NoDay,
     Field,
     Apply,
     City(usize),
@@ -100,6 +114,8 @@ pub enum Version {
 pub enum Step {
     Welcome,
     Modules,
+    /// Les modules éteints d'origine.
+    More,
     Setup(usize),
     Done,
 }
@@ -107,7 +123,7 @@ pub enum Step {
 /// Étapes de la présentation : seules les cartes choisies qui ont quelque chose à régler ont la leur.
 pub fn steps(settings: &Settings) -> Vec<Step> {
     let setup = [WEATHER, AGENDA, NOTIFICATIONS, GITHUB, AI].into_iter().filter(|card| !settings.hidden[*card]).map(Step::Setup);
-    [Step::Welcome, Step::Modules].into_iter().chain(setup).chain([Step::Done]).collect()
+    [Step::Welcome, Step::Modules, Step::More].into_iter().chain(setup).chain([Step::Done]).collect()
 }
 
 pub struct Zone {
@@ -244,6 +260,11 @@ pub fn reduction(screen: (f32, f32)) -> f32 {
     board(screen).k
 }
 
+/// Cette étape montre des cartes à leur vraie taille.
+pub fn walled(tour: Option<usize>) -> bool {
+    matches!(tour, Some(MODULES | MORE))
+}
+
 pub fn shown(settings: &Settings) -> [bool; COUNT] {
     settings.hidden.map(|hidden| !hidden)
 }
@@ -259,8 +280,10 @@ pub struct Panel {
     pub search: Search,
     /// Le curseur clignote : `true` quand il se voit.
     pub caret: bool,
-    /// Page de la liste des applications.
+    /// Page de la liste des applications ou des tâches.
     pub sheet: usize,
+    /// Mois montré par le calendrier, compté depuis l'an 0 ; `None` tant qu'on n'en a pas changé.
+    pub month: Option<i64>,
     /// Guide ouvert, par son rang dans `GUIDES` : on attend un lien, une clé ou un outil.
     pub wait: Option<usize>,
     /// API qu'on vient d'éteindre, et dont la clé peut s'effacer.
@@ -328,9 +351,9 @@ impl Panel {
         }
     }
 
-    /// Tourne la page de la liste des applications, qui en compte `count`.
+    /// Tourne la page de la liste ouverte, qui compte `count` lignes.
     pub fn turn(&mut self, forward: bool, count: usize) {
-        let last = count.div_ceil(CHIPS).max(1) - 1;
+        let last = count.div_ceil(if self.page == TODO { LINES } else { CHIPS }).max(1) - 1;
         self.sheet = if forward { (self.sheet + 1).min(last) } else { self.sheet.min(last).saturating_sub(1) };
     }
 
@@ -340,6 +363,7 @@ impl Panel {
         match page {
             WEATHER => self.field.set(settings.city.as_ref().map_or("", |c| &c.name)),
             GITHUB => self.field.set(&settings.github),
+            YEAR => self.field.set(settings.target.as_ref().map_or("", |t| &t.name)),
             _ => {}
         }
     }
@@ -374,6 +398,9 @@ pub struct Facts<'a> {
     pub version: &'a Version,
     /// Applications qui envoient des notifications ; `None` tant qu'elles ne sont pas lues.
     pub apps: Option<&'a [App]>,
+    pub tasks: &'a Tasks,
+    pub batteries: &'a [Battery],
+    pub today: i64,
 }
 
 impl Facts<'_> {
@@ -471,6 +498,38 @@ impl Sheet<'_> {
         self.zone(Action::Field, self.left, y, w, 36.0);
     }
 
+    /// Une valeur entre un moins et un plus.
+    fn knob(&mut self, y: f32, title: &str, value: &str, i: usize) {
+        self.label(self.left, y, 200.0, title, "", DIM);
+        let right = self.right();
+        for more in [false, true] {
+            let (x, action) = (if more { right - 28.0 } else { right - 126.0 }, Action::Knob(i, more));
+            self.c.pill(x, y + 8.0, 28.0, 28.0, 8.0, if self.hot(action) { HOVER } else { RAISED });
+            self.c.rect(x + 9.0, y + 21.0, 10.0, 2.0, ON);
+            if more {
+                self.c.rect(x + 13.0, y + 17.0, 2.0, 10.0, ON);
+            }
+            self.zone(action, x - 2.0, y + 6.0, 32.0, 32.0);
+        }
+        self.c.text(value, right - 63.0, y + 26.5, 13.0, Semibold, ON, 0.5, 66.0);
+    }
+
+    /// Le numéro de la page et ses deux flèches, à droite.
+    fn pager(&mut self, y: f32, page: usize, pages: usize) {
+        self.c.text(&format!("{} / {pages}", page + 1), self.right() - 36.0, y, 11.5, Regular, DIM, 0.5, 60.0);
+        for (x, forward, on) in [(self.right() - 66.0, false, page > 0), (self.right() - 6.0, true, page + 1 < pages)] {
+            self.turner(x, y - 4.0, forward, on);
+        }
+    }
+
+    fn turner(&mut self, x: f32, y: f32, forward: bool, on: bool) {
+        let action = Action::Turn(forward);
+        self.arrow(x, y, forward, if !on { 0x3a3a40 } else if self.hot(action) { ON } else { DIM });
+        if on {
+            self.zone(action, x - 12.0, y - 12.0, 24.0, 24.0);
+        }
+    }
+
     /// Un module : sa vraie carte, estompée s'il est éteint, avec son nom et son interrupteur. Tout le bloc se clique.
     fn module(&mut self, x: f32, y: f32, card: usize, image: &Canvas, on: bool) {
         let (action, w) = (Action::Show(card), image.w as f32);
@@ -478,7 +537,9 @@ impl Sheet<'_> {
         if hot {
             self.c.pill(x - 6.0, y - 4.0, w + 12.0, 182.0, 16.0, RAISED);
         }
-        self.c.paste(image, x as i32, y as i32, if on { 1.0 } else if hot { 0.45 } else { 0.25 });
+        // Éteints d'origine, les modules en plus doivent quand même se lire pour donner envie.
+        let off = if card >= EXTRA { 0.5 } else { 0.25 };
+        self.c.paste(image, x as i32, y as i32, if on { 1.0 } else if hot { off + 0.2 } else { off });
         self.c.text(name(card), x + 2.0, y + 167.0, 13.0, Semibold, if on { ON } else { DIM }, 0.0, w - 52.0);
         self.toggle(x + w - 44.0, y + 152.0, on, hot);
         self.zone(action, x - 6.0, y - 4.0, w + 12.0, 182.0);
@@ -574,7 +635,7 @@ fn mark(c: &mut Canvas, x: f32, y: f32, step: f32, r: f32) {
 /// Taille de la fenêtre, selon ce qu'elle montre.
 fn size_of(panel: &Panel, screen: (f32, f32)) -> (i32, i32) {
     match panel.tour {
-        Some(MODULES) => WALL,
+        Some(MODULES | MORE) => WALL,
         Some(_) => TOUR,
         None if panel.page == LAYOUT => {
             let (w, h) = board(screen).size;
@@ -635,6 +696,7 @@ fn page(s: &mut Sheet, facts: &Facts) {
             AGENDA => t("Se cache tant qu’aucun agenda n’est relié", "Hidden until a calendar is linked"),
             NOTIFICATIONS => t("Se cache quand il n’y a rien de nouveau", "Hides when there is nothing new"),
             AI => t("Se cache tant qu’aucune IA n’est reliée", "Hidden until an AI is linked"),
+            BATTERIES => t("Se cache quand aucune batterie ne donne son niveau", "Hides when no battery gives its level"),
             _ => "",
         };
         s.switch(ROWS, t("Afficher sur le bureau", "Show on the desktop"), detail, !facts.settings.hidden[page], Action::Show(page));
@@ -645,6 +707,15 @@ fn page(s: &mut Sheet, facts: &Facts) {
         CLOCK => s.notes(below + 28.0, &[(t("Un point par minute. Le point orange est la minute en cours.", "One dot per minute. The orange dot is the current minute."), false)]),
         MUSIC => s.notes(below + 28.0, &[(t("Suit Spotify : titre, pochette, lecture et volume.", "Follows Spotify: title, cover, playback and volume."), false)]),
         WEATHER | AGENDA | NOTIFICATIONS | GITHUB | AI => setup(s, facts, page, below),
+        POMODORO => pomodoro(s, facts, below),
+        TODO => tasks(s, facts, below),
+        YEAR => calendar(s, facts, below),
+        PC => s.notes(below + 28.0, &[
+            (t("Relevé toutes les 5 secondes, seulement si la carte est allumée.", "Read every 5 seconds, only while the card is on."), false),
+            (t("Cachée derrière une fenêtre, elle ne se redessine pas.", "Behind a window, it is not redrawn."), false),
+            (t("Un clic sur la carte ouvre le Gestionnaire des tâches.", "Click the card to open Task Manager."), false),
+        ]),
+        BATTERIES => batteries(s, facts, below),
         _ => {
             s.switch(ROWS, t("Lancer avec Windows", "Start with Windows"), "", panel.startup, Action::Startup);
             s.rule(below);
@@ -659,6 +730,135 @@ fn page(s: &mut Sheet, facts: &Facts) {
             s.notes(below + 3.0 * ROW + 28.0, &[(t("Tes paramètres, tes liens d’agenda et tes clés restent sur ce PC.", "Your settings, calendar links and keys stay on this PC."), false)]);
         }
     }
+}
+
+/// Les durées du minuteur.
+fn pomodoro(s: &mut Sheet, facts: &Facts, y: f32) {
+    let plan = &facts.settings.plan;
+    let minutes = |n: i64| format!("{n} min");
+    let rows = [
+        (t("Séance de travail", "Work session"), minutes(plan.work)),
+        (t("Pause", "Break"), minutes(plan.short)),
+        (t("Grande pause", "Long break"), minutes(plan.long)),
+        (t("Séances avant la grande pause", "Sessions before the long break"), plan.rounds.to_string()),
+    ];
+    for (i, (title, value)) in rows.iter().enumerate() {
+        s.knob(y + i as f32 * 42.0, title, value, i);
+    }
+    s.rule(y + 172.0);
+    s.notes(y + 196.0, &[
+        (t("Un clic sur la carte lance ou arrête, un clic droit permet de passer.", "Click the card to start or pause, right-click it to skip."), false),
+        (t("Windows te prévient à la fin de chaque séance et de chaque pause.", "Windows tells you when each session and each break ends."), false),
+        (t("La pause démarre seule, la séance suivante attend ton clic.", "Breaks start by themselves, the next session waits for you."), false),
+    ]);
+}
+
+/// De quoi ajouter une tâche, puis la liste.
+fn tasks(s: &mut Sheet, facts: &Facts, y: f32) {
+    let list = &facts.tasks.0;
+    let add = t("Ajouter", "Add");
+    let left = s.button(s.right(), y + 16.0, add, !s.panel.field.text.trim().is_empty(), Action::Apply);
+    s.field(y + 12.0, left - 8.0 - s.left, t("Ajoute une tâche", "Add a task"));
+    let pages = list.len().div_ceil(LINES).max(1);
+    let page = s.panel.sheet.min(pages - 1);
+    let top = y + 58.0;
+    for (i, task) in list.iter().enumerate().skip(page * LINES).take(LINES) {
+        let (y, action, drop) = (top + (i - page * LINES) as f32 * LINE, Action::Task(i), Action::Drop(i));
+        if s.hot(action) || s.hot(drop) {
+            s.c.pill(s.left - 8.0, y, WIDE + 16.0, LINE, 8.0, 0x131315);
+        }
+        let hot = s.hot(action);
+        check(&mut s.c, s.left + 8.0, y + LINE / 2.0, task.done.is_some(), hot);
+        s.c.text(&task.text, s.left + 26.0, y + 18.5, 13.0, Regular, if task.done.is_some() { DIM } else { ON }, 0.0, WIDE - 60.0);
+        for n in 0..5 {
+            let d = n as f32 * 2.2;
+            for from in [d, 8.8 - d] {
+                s.c.disc(s.right() - 12.0 + d, y + 9.6 + from, 1.0, if s.hot(drop) { HOT } else { 0x77777f });
+            }
+        }
+        s.zone(action, s.left - 8.0, y, WIDE - 18.0, LINE);
+        s.zone(drop, s.right() - 26.0, y, 34.0, LINE);
+    }
+    let (below, panel) = (top + LINES as f32 * LINE + 22.0, s.panel);
+    match &panel.note {
+        Some((trouble, text)) => s.c.text(text, s.left, below, 11.5, Regular, if *trouble { HOT } else { DIM }, 0.0, WIDE - 90.0),
+        None if list.is_empty() => s.notes(top + 18.0, &[(t("Rien à faire pour l’instant.", "Nothing to do for now."), false), (t("Ta liste reste sur ce PC, dans un simple fichier texte.", "Your list stays on this PC, in a plain text file."), false)]),
+        None => s.c.text(t("Une tâche cochée disparaît le lendemain.", "A checked task goes away the next day."), s.left, below, 11.5, Regular, DIM, 0.0, WIDE - 90.0),
+    }
+    if pages > 1 {
+        s.pager(below, page, pages);
+    }
+}
+
+/// Mois affiché par le calendrier : celui qu'on a choisi, sinon celui de la date attendue, sinon le mois en cours.
+pub fn month_of(panel: &Panel, settings: &Settings, today: i64) -> i64 {
+    panel.month.unwrap_or_else(|| {
+        let (y, m, _) = dates::date(settings.target.as_ref().map_or(today, |t| t.day.max(today)));
+        y * 12 + m - 1
+    })
+}
+
+/// La date attendue par la carte Année : son nom à gauche, un calendrier à droite.
+fn calendar(s: &mut Sheet, facts: &Facts, y: f32) {
+    let (target, today, cell) = (facts.settings.target.as_ref(), facts.today, 25.0);
+    let left = s.right() - 7.0 * cell;
+    s.c.text(t("Ce que tu attends", "What you look forward to"), s.left, y + 21.0, 12.0, Regular, DIM, 0.0, 180.0);
+    s.field(y + 30.0, 184.0, t("Les vacances", "The holidays"));
+    if let Some(target) = target {
+        let clear = t("Oublier la date", "Forget the date");
+        let width = (measure(clear, 12.0, Semibold) + 24.0).ceil();
+        s.button(s.left + width, y + 76.0, clear, false, Action::NoDay);
+        if s.panel.field.text.trim() != target.name {
+            let save = t("Valider", "Save");
+            let end = s.left + width + 8.0 + (measure(save, 12.0, Semibold) + 24.0).ceil();
+            s.button(end, y + 76.0, save, true, Action::Apply);
+        }
+    }
+
+    let shown = month_of(s.panel, facts.settings, today);
+    let (year, month) = (shown.div_euclid(12), shown.rem_euclid(12) + 1);
+    let first = dates::days(year, month, 1);
+    let next = if month == 12 { dates::days(year + 1, 1, 1) } else { dates::days(year, month + 1, 1) };
+    s.c.text(&format!("{} {year}", cards::month_name(month)), left + 7.0, y + 21.0, 13.0, Semibold, ON, 0.0, 118.0);
+    s.turner(s.right() - 36.0, y + 17.0, false, first > today);
+    s.turner(s.right() - 10.0, y + 17.0, true, shown < dates::date(today).0 * 12 + 120);
+    for day in 0..7 {
+        let name: String = cards::day_name(day).chars().take(1).collect();
+        s.c.text(&name, left + (day as f32 + 0.5) * cell, y + 44.0, 11.0, Regular, 0x5a5a62, 0.5, cell);
+    }
+    for day in first..next {
+        let at = dates::weekday(first) + day - first;
+        let (x, y) = (left + (at % 7) as f32 * cell, y + 51.0 + (at / 7) as f32 * 24.0);
+        let (action, chosen) = (Action::Day(day), target.is_some_and(|t| t.day == day));
+        if chosen || day >= today && s.hot(action) {
+            s.c.pill(x + 1.0, y, cell - 2.0, 23.0, 7.0, if chosen { HOT } else { HOVER });
+        }
+        let color = if chosen { INK } else if day < today { 0x4a4a51 } else { ON };
+        s.c.text(&(day - first + 1).to_string(), x + cell / 2.0, y + 15.8, 12.0, if chosen || day == today { Semibold } else { Regular }, color, 0.5, cell);
+        if day == today && !chosen {
+            s.c.disc(x + cell / 2.0, y + 20.0, 1.4, HOT);
+        }
+        if day >= today {
+            s.zone(action, x, y - 0.5, cell, 24.0);
+        }
+    }
+    let (text, more) = (year::summary(today, target), t("Clique un jour du calendrier pour le choisir.", "Click a day in the calendar to choose it."));
+    s.notes(y + 218.0, &[(&text, false), (more, false)]);
+}
+
+/// Les batteries que Windows sait lire, ou pourquoi il n'y en a pas.
+fn batteries(s: &mut Sheet, facts: &Facts, y: f32) {
+    let first = match facts.batteries.len() {
+        0 => t("Aucune batterie lisible en ce moment.", "No battery can be read right now.").into(),
+        1 => t("Une batterie trouvée.", "One battery found.").into(),
+        n => tf!("{n} batteries trouvées.", "{n} batteries found."),
+    };
+    s.notes(y + 28.0, &[
+        (&first, false),
+        (t("Le PC portable, et les appareils Bluetooth qui donnent leur niveau.", "Your laptop, and Bluetooth devices that give their level."), false),
+        (t("Avec une petite clé USB, Windows ne connaît pas le niveau.", "With a small USB receiver, Windows does not know the level."), false),
+        (t("Orange à partir de 20 %. Relevé toutes les 5 minutes.", "Orange from 20% down. Read every 5 minutes."), false),
+    ]);
 }
 
 /// Un bouton par langue, calés à droite sur `right`.
@@ -772,14 +972,7 @@ fn apps(s: &mut Sheet, facts: &Facts, y: f32) {
     let below = y + rows as f32 * PITCH + 12.0;
     s.c.text(t("Les nouvelles s’ajoutent ici toutes seules.", "New ones are added here automatically."), s.left, below, 11.5, Regular, DIM, 0.0, WIDE - 90.0);
     if pages > 1 {
-        s.c.text(&format!("{} / {pages}", page + 1), s.right() - 36.0, below, 11.5, Regular, DIM, 0.5, 60.0);
-        for (x, forward, on) in [(s.right() - 66.0, false, page > 0), (s.right() - 6.0, true, page + 1 < pages)] {
-            let action = Action::Turn(forward);
-            s.arrow(x, below - 4.0, forward, if !on { 0x3a3a40 } else if s.hot(action) { ON } else { DIM });
-            if on {
-                s.zone(action, x - 12.0, below - 16.0, 24.0, 24.0);
-            }
-        }
+        s.pager(below, page, pages);
     }
 }
 
@@ -808,13 +1001,13 @@ fn version(s: &mut Sheet, facts: &Facts, y: f32) {
 fn entry(s: &mut Sheet, y: f32, title: &str, dot: Option<(f32, u32)>, open: bool, action: Action) {
     let hot = s.hot(action);
     if open || hot {
-        s.c.pill(12.0, y, 154.0, 32.0, 8.0, if open { RAISED } else { 0x131315 });
+        s.c.pill(12.0, y, 154.0, 28.0, 8.0, if open { RAISED } else { 0x131315 });
     }
     if let Some((r, color)) = dot {
-        s.c.disc(29.0, y + 16.0, r, color);
+        s.c.disc(29.0, y + 14.0, r, color);
     }
-    s.c.text(title, 44.0, y + 20.5, 13.0, Regular, if open || hot { ON } else { DIM }, 0.0, 116.0);
-    s.zone(action, 12.0, y, 154.0, 32.0);
+    s.c.text(title, 44.0, y + 18.5, 13.0, Regular, if open || hot { ON } else { DIM }, 0.0, 116.0);
+    s.zone(action, 12.0, y, 154.0, 28.0);
 }
 
 /// Un champ de points que `light` éclaire, de 0 à 1 ; négatif : pas de point. Il s'efface vers le haut et le bas.
@@ -875,6 +1068,15 @@ fn tour(s: &mut Sheet, facts: &Facts, at: usize) {
             for (card, column, row) in [(MUSIC, 0, 0), (CLOCK, 2, 0), (WEATHER, 3, 0), (GITHUB, 4, 0), (AGENDA, 0, 1), (NOTIFICATIONS, 2, 1), (AI, 4, 1)] {
                 if let Some(image) = facts.all.get(card) {
                     s.module(32.0 + column as f32 * 162.0, 112.0 + row as f32 * 184.0, card, image, !facts.settings.hidden[card]);
+                }
+            }
+        }
+        Step::More => {
+            s.center(77.0, 20.0, true, t("Et si tu veux, en plus", "And a few more, if you like"));
+            s.c.text(t("Éteints au départ. Tu pourras aussi les allumer plus tard, dans les paramètres.", "Off to start with. You can also turn them on later, in the settings."), middle, 98.0, 12.0, Regular, DIM, 0.5, 796.0);
+            for (card, column, row) in [(POMODORO, 0, 0), (TODO, 1, 0), (PC, 3, 0), (YEAR, 0, 1), (BATTERIES, 2, 1)] {
+                if let Some(image) = facts.all.get(card) {
+                    s.module(113.0 + column as f32 * 162.0, 112.0 + row as f32 * 184.0, card, image, !facts.settings.hidden[card]);
                 }
             }
         }
@@ -952,6 +1154,7 @@ fn desktop(s: &mut Sheet, facts: &Facts) {
     let places = layout.arrange(std::array::from_fn(|card| !facts.settings.hidden[card] && match card {
         AGENDA => facts.linked != [false; 2],
         AI => !shown_ais(facts.ais, &facts.settings.asleep).is_empty(),
+        BATTERIES => !facts.batteries.is_empty(),
         _ => true,
     }), (8, 5));
     let (left, top, step) = (92.0, 74.0, 8.0);
@@ -979,8 +1182,9 @@ fn desktop(s: &mut Sheet, facts: &Facts) {
 
 /// Colonne de gauche : les modules, puis l'application. Le point dit si la carte est affichée, ou en orange si elle a besoin d'aide.
 fn rail(s: &mut Sheet, facts: &Facts) {
-    const TOP: f32 = 86.0;
-    let below = TOP + COUNT as f32 * 34.0 + 42.0;
+    const TOP: f32 = 80.0;
+    const STEP: f32 = 29.0;
+    let below = TOP + COUNT as f32 * STEP + 34.0;
     s.c.text("Modules", 25.0, TOP - 10.0, 11.0, Semibold, 0x77777f, 0.0, 130.0);
     s.c.text("Application", 25.0, below - 10.0, 11.0, Semibold, 0x77777f, 0.0, 130.0);
     for card in 0..COUNT {
@@ -989,13 +1193,13 @@ fn rail(s: &mut Sheet, facts: &Facts) {
             false => (2.6, ON),
             true => (1.8, 0x4a4a51),
         };
-        entry(s, TOP + card as f32 * 34.0, name(card), Some(dot), s.panel.page == card, Action::Page(card));
+        entry(s, TOP + card as f32 * STEP, name(card), Some(dot), s.panel.page == card, Action::Page(card));
     }
     // Une nouvelle version s'installe depuis « Général » : son point orange y mène.
     let update = matches!(facts.version, Version::Ready(_));
     for (i, title) in PAGES.into_iter().enumerate() {
         let page = COUNT + i;
-        entry(s, below + i as f32 * 34.0, say(title), (update && page == GENERAL).then_some((2.6, HOT)), s.panel.page == page, Action::Page(page));
+        entry(s, below + i as f32 * STEP, say(title), (update && page == GENERAL).then_some((2.6, HOT)), s.panel.page == page, Action::Page(page));
     }
     let bottom = s.c.ph as f32 / crate::draw::scale() - 20.0;
     s.c.text(&format!("Version {VERSION}"), 25.0, bottom, 11.0, Regular, if update { HOT } else { 0x77777f }, 0.0, 130.0);
@@ -1008,7 +1212,7 @@ fn stage(s: &mut Sheet, facts: &Facts) {
         s.c.disc(208.0 + (i % 46) as f32 * 8.0, 66.0 + (i / 46) as f32 * 8.0, 0.8, 0x2b2b30);
     }
     match &facts.card {
-        Some(card) => s.c.paste(card, s.left as i32 + (WIDE as i32 - card.w) / 2, 68, if facts.settings.hidden[s.panel.page] { 0.3 } else { 1.0 }),
+        Some(card) => s.c.paste(card, s.left as i32 + (WIDE as i32 - card.w) / 2, 68, if facts.settings.hidden[s.panel.page] { 0.45 } else { 1.0 }),
         None => mark(&mut s.c, 354.0, 108.0, 34.0, 11.0),
     }
 }
@@ -1341,6 +1545,9 @@ mod tests {
     use crate::cards;
     use crate::usage::{Asleep, Money, Span, State, Usage, Window};
 
+    /// Le 10 juin 2026 à 14 h 32.
+    const NOW: i64 = 20_614 * 1440 + 872;
+
     fn city(name: &str, region: &str) -> City {
         City { name: name.into(), region: region.into(), latitude: 0.0, longitude: 0.0 }
     }
@@ -1381,7 +1588,7 @@ mod tests {
         odd_ais[1].receive(Err(Failure::Refused));
         odd_ais[4].receive(Err(Failure::Refused));
         odd_ais[5] = State::default();
-        let odd = Settings { hidden: [true, false, false, false, false, true, false], muted: vec!["Slack".into(), "Visual Studio Code".into()], ..base.clone() };
+        let odd = Settings { hidden: std::array::from_fn(|c| [MUSIC, GITHUB, YEAR, PC].contains(&c)), muted: vec!["Slack".into(), "Visual Studio Code".into()], ..base.clone() };
         let (ready, refused) = (Agenda::Ready(Vec::new(), None), Agenda::Ready(Vec::new(), Some("Outlook")));
         let sample = |page: usize| match page {
             CLOCK => Some(cards::clock(&cards::Moment { year: 2026, hour: 16, minute: 5, weekday: 3, day: 23, month: 12 }, false)),
@@ -1391,14 +1598,15 @@ mod tests {
             GITHUB => Some(cards::github(None, false)),
             AI => Some(cards::example(AI, 872, false)),
             MUSIC => Some(cards::music_base(&cards::Track { title: t("Rien en lecture", "Nothing playing").into(), artist: "Spotify".into(), ..Default::default() }, true)),
-            _ => None,
+            LAYOUT.. => None,
+            page => Some(cards::example(page, NOW, Layout::default().places[page].wide)),
         };
         let check = |name: &str, panel: &Panel, facts: Facts| {
             let (image, zones) = view(panel, &facts);
             let size = size_of(panel, facts.screen);
             cards::tests::save(name, &image);
             // Les noms de villes et d'applications peuvent être trop longs, pas les textes de Luciole.
-            cards::tests::nothing_cut(&["Bouzemont", "Outil Capture", "PowerToys", "Visual Studio Code"]);
+            cards::tests::nothing_cut(&["interminable", "Bouzemont", "Outil Capture", "PowerToys", "Visual Studio Code"]);
             for (i, a) in zones.iter().enumerate() {
                 assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= size.0 as f32 && a.y + a.h <= size.1 as f32, "{name} : {:?} dépasse", a.action);
                 assert_eq!(hit(&zones, (a.x + a.w / 2.0) as i32, (a.y + a.h / 2.0) as i32), Some(a.action), "{name} : zone recouverte");
@@ -1410,8 +1618,11 @@ mod tests {
         let version = Version::Current;
         let some_app = |name: &str, blocked| App { name: name.into(), logo: crate::draw::Logo::of(name), blocked };
         let apps: Vec<App> = ["Slack", "PowerToys (Preview)", "WhatsApp", "mail.google.com", "Teams", "Visual Studio Code", "Outil Capture d’écran", "Spotify", "NordVPN", "Discord"].iter().map(|n| some_app(n, *n == "Discord")).collect();
-        let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, 872, Layout::default().places[card].wide)).collect();
-        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, seen: [true; COUNT], screen: (1920.0, 1040.0), agenda, linked, ais: if failed.is_empty() { if linked == [false; 2] { &missing } else { &linked_ais } } else { &odd_ais }, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)) };
+        let wall: Vec<Canvas> = (0..COUNT).map(|card| cards::example(card, NOW, Layout::default().places[card].wide)).collect();
+        let todo = Tasks::default();
+        let trips = [("aout", dates::days(2026, 8, 30)), ("jour", NOW / 1440), ("passe", NOW / 1440 - 1), ("loin", dates::days(2027, 9, 29))]
+            .map(|(name, day)| (name, Settings { target: Some(year::Target { day, name: "Le voyage".into() }), ..base.clone() }));
+        let facts = |page, settings, agenda, linked, failed: &[usize]| Facts { version: &version, apps: Some(&apps), settings, card: sample(page), all: &wall, seen: [true; COUNT], screen: (1920.0, 1040.0), agenda, linked, ais: if failed.is_empty() { if linked == [false; 2] { &missing } else { &linked_ais } } else { &odd_ais }, login: Some("un-compte"), failed: std::array::from_fn(|i| failed.contains(&i)), tasks: &todo, batteries: &[], today: NOW / 1440 };
         for page in (0..=LAST).filter(|p| *p != LAYOUT) {
             let mut p = Panel { startup: true, gh: true, ..Default::default() };
             p.enter(page, &base);
@@ -1476,7 +1687,7 @@ mod tests {
             let mut p = Panel { page, wait: Some(service), ..Default::default() };
             check(&format!("guide-{service}"), &p, facts(page, &base, &ready, [false; 2], &[]));
             check(&format!("guide-refus-{service}"), &p, facts(page, &base, &ready, [false; 2], &[GITHUB]));
-            p.tour = Some(3);
+            p.tour = Some(4);
             p.note = Some((true, t("Ce n’est pas le bon lien. Reprends celui de l’étape 4.", "That is not the right link. Use the one from step 4.").into()));
             check(&format!("guide-accueil-{service}"), &p, facts(page, &base, &ready, [false; 2], &[GITHUB]));
             // Rien n'est coupé : chaque explication tient sur ses deux lignes.
@@ -1501,6 +1712,32 @@ mod tests {
         for (name, version) in [("prete", Version::Ready("1.12.0".into())), ("telecharge", Version::Loading("1.12.0".into())), ("echec", Version::Broken(t("Le téléchargement n’a pas abouti", "The download failed"))), ("cherche", Version::Checking)] {
             check(&format!("version-{name}"), &Panel { page: GENERAL, ..Default::default() }, Facts { version: &version, ..facts(GENERAL, &base, &ready, [true, true], &[]) });
         }
+        // Les tâches, sur une puis plusieurs pages, et le calendrier sur ses mois les plus longs.
+        for count in [3, 15] {
+            let mut list = Tasks::default();
+            for i in 0..count {
+                list.add(&if i == 1 { "Une tâche au nom franchement interminable, écrite d’un trait, pour voir".into() } else { format!("Tâche {i}") });
+            }
+            list.toggle(0, 1);
+            let mut p = Panel { page: TODO, hover: Some(Action::Drop(2)), focus: Some(Action::Field), caret: true, ..Default::default() };
+            check(&format!("page-taches-{count}"), &p, Facts { tasks: &list, ..facts(TODO, &base, &ready, [true, true], &[]) });
+            (p.sheet, p.hover) = (9, Some(Action::Task(13)));
+            p.field.set("Acheter du pain");
+            p.note = Some((true, t("La liste est pleine : coche ou retire une tâche.", "The list is full: check or remove a task.").into()));
+            check(&format!("page-taches-{count}-fin"), &p, Facts { tasks: &list, ..facts(TODO, &base, &ready, [true, true], &[]) });
+        }
+        for (name, s) in &trips {
+            let mut p = Panel { hover: s.target.as_ref().map(|t| Action::Day(t.day + 1)), ..Default::default() };
+            p.enter(YEAR, s);
+            check(&format!("page-annee-{name}"), &p, facts(YEAR, s, &ready, [true, true], &[]));
+            p.field.set("Mon anniversaire");
+            p.month = Some(2030 * 12 + 8);
+            check(&format!("page-annee-{name}-2"), &p, facts(YEAR, s, &ready, [true, true], &[]));
+        }
+        for n in 1..3 {
+            let found: Vec<Battery> = crate::machine::example().into_iter().take(n).collect();
+            check(&format!("page-batteries-{n}"), &Panel { page: BATTERIES, ..Default::default() }, Facts { batteries: &found, ..facts(BATTERIES, &base, &ready, [true, true], &[]) });
+        }
         // La présentation, avec tous les outils puis comme sur un PC tout neuf.
         let empty = Settings::default();
         for (name, settings, tools) in [("accueil", &base, true), ("neuf", &empty, false)] {
@@ -1512,12 +1749,14 @@ mod tests {
             }
         }
         let mut p = Panel { keys: true, focus: Some(Action::Show(GITHUB)), hover: Some(Action::Show(WEATHER)), ..Default::default() };
-        p.step(1, &odd);
+        p.step(MODULES, &odd);
         check("accueil-choix", &p, facts(GENERAL, &odd, &ready, [false; 2], &[]));
-        p.step(6, &odd);
+        p.step(MORE, &odd);
+        check("accueil-plus", &p, facts(GENERAL, &odd, &ready, [false; 2], &[]));
+        p.step(7, &odd);
         check("accueil-fin", &p, facts(GENERAL, &odd, &ready, [false; 2], &[]));
         let mut p = Panel { gh: true, ..Default::default() };
-        p.step(2, &base);
+        p.step(3, &base);
         p.search = Search::Found(vec![city("Nantes", "Loire-Atlantique, France"); 4]);
         check("accueil-villes", &p, facts(WEATHER, &base, &ready, [false; 2], &[]));
     }
@@ -1526,7 +1765,7 @@ mod tests {
     fn clavier() {
         let p = Panel { page: CLOCK, ..Default::default() };
         let s = Settings::default();
-        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], seen: [true; COUNT], screen: (1920.0, 1040.0), agenda: &Agenda::Missing, linked: [false; 2], ais: &Default::default(), login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Unknown, apps: None, settings: &s, card: None, all: &[], seen: [true; COUNT], screen: (1920.0, 1040.0), agenda: &Agenda::Missing, linked: [false; 2], ais: &Default::default(), login: None, failed: [false; COUNT], tasks: &Tasks::default(), batteries: &[], today: 0 };
         let zones = view(&p, &facts).1;
         let mut at = None;
         let tour: Vec<_> = (0..6).map(|_| { at = next(&zones, CLOCK, at, false); at.unwrap() }).collect();
@@ -1538,12 +1777,12 @@ mod tests {
     #[test]
     fn etapes() {
         let mut s = Settings::default();
-        assert_eq!(steps(&s).len(), 8);
+        assert_eq!(steps(&s).len(), 9);
         (s.hidden[WEATHER], s.hidden[GITHUB], s.hidden[MUSIC]) = (true, true, true);
-        assert_eq!(steps(&s), [Step::Welcome, Step::Modules, Step::Setup(AGENDA), Step::Setup(NOTIFICATIONS), Step::Setup(AI), Step::Done]);
+        assert_eq!(steps(&s), [Step::Welcome, Step::Modules, Step::More, Step::Setup(AGENDA), Step::Setup(NOTIFICATIONS), Step::Setup(AI), Step::Done]);
         let mut p = Panel::default();
         p.step(99, &s);
-        assert_eq!(p.tour, Some(5));
+        assert_eq!(p.tour, Some(6));
     }
 
     #[test]
@@ -1583,7 +1822,7 @@ mod cost {
     fn geste() {
         let (settings, screen) = (Settings::default(), (1920.0, 1032.0));
         let tiles: Vec<Canvas> = (0..COUNT).map(|c| crate::cards::example(c, 872, settings.layout.places[c].wide).shrink(reduction(screen))).collect();
-        let facts = Facts { version: &Version::Current, apps: None, settings: &settings, card: None, all: &tiles, seen: [true; COUNT], screen, agenda: &Agenda::Missing, linked: [false; 2], ais: &Default::default(), login: None, failed: [false; COUNT] };
+        let facts = Facts { version: &Version::Current, apps: None, settings: &settings, card: None, all: &tiles, seen: [true; COUNT], screen, agenda: &Agenda::Missing, linked: [false; 2], ais: &Default::default(), login: None, failed: [false; COUNT], tasks: &Tasks::default(), batteries: &[], today: 0 };
         let mut p = Panel { page: LAYOUT, ..Default::default() };
         let b = board(screen);
         p.grab(MUSIC, (b.x + b.size.0) as i32 - 20, 80, &settings, screen);

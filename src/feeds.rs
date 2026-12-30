@@ -26,7 +26,7 @@ use crate::origin::Store;
 use crate::settings::{City, Settings};
 use crate::panel::GENERAL;
 use crate::usage::Failure;
-use crate::{AGENDA, AI, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, update, usage};
+use crate::{AGENDA, AI, BATTERIES, GITHUB, NOTIFICATIONS, News, WEATHER, data_dir, http, local_minutes, machine, update, usage};
 
 /// Sans console, et après tout le reste.
 const QUIET: u32 = 0x0800_0000 | 0x0000_4000; // CREATE_NO_WINDOW, BELOW_NORMAL_PRIORITY_CLASS
@@ -68,7 +68,7 @@ fn run(rx: Receiver<Ask>, mut settings: Settings, publish: impl Fn(News)) {
     let now = Instant::now();
     let task = |card, run, every: u64, wait| Task { card, source: None, run, every: every * 60, due: now + Duration::from_secs(wait), failures: 0 };
     // GitHub et les IA lancent un autre programme : ils laissent d'abord Windows finir de démarrer.
-    let mut tasks = vec![task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(GENERAL, Box::new(|_| read_update()), 2 * 60, 60)];
+    let mut tasks = vec![task(AGENDA, read_agenda(), 15, 0), task(WEATHER, Box::new(read_weather), 30, 0), task(GITHUB, Box::new(read_github), 30, 5), task(GENERAL, Box::new(|_| read_update()), 2 * 60, 60), task(BATTERIES, Box::new(|_| Some(News::Batteries(machine::batteries()))), 5, 0)];
     tasks.extend((0..usage::COUNT).map(|i| Task { source: Some(i), ..task(AI, read_ai(i), usage::every(i), 10) }));
     // Une carte cachée, une IA éteinte ou une météo sans ville ne coûtent rien : leur relevé attend.
     let off = |s: &Settings, t: &Task| s.hidden.get(t.card) == Some(&true) || t.card == WEATHER && s.city.is_none() || t.source.is_some_and(|i| s.asleep.0[i]);

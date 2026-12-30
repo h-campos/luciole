@@ -4,7 +4,7 @@
 import os
 from PIL import Image
 
-W, H = 2080, 1716
+W, H = 2160, 1184
 RAMP = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
 
 
@@ -20,8 +20,11 @@ for y in range(H // 4):
         if RAMP[y % 4][x % 4] < (x * 4 / W * 0.45 + y * 4 / H * 0.75) * 16:
             small.putpixel((x, y), (150, 170, 194))
 image = small.resize((W, H), Image.NEAREST)
-for name, x, y in [("accueil-0", 270, (H - 1120) // 2), ("musique", 1420, 40), ("horloge", 1420, 364), ("meteo2", 1744, 364), ("agenda-deux", 1420, 688),
-                   ("notifs-deux", 1420, 1012), ("github", 1420, 1336), ("ia-une", 1744, 1336)]:
+# Trois colonnes de cartes ; une carte étroite prend une demi-colonne.
+for name, column, row in [("musique", 0, 0), ("horloge", 1, 0), ("meteo2", 1.5, 0), ("agenda-deux", 2, 0),
+                          ("notifs-deux", 0, 1), ("pomodoro-une", 1, 1), ("pc-une", 1.5, 1), ("taches-deux", 2, 1),
+                          ("github", 0, 2), ("ia-une", 0.5, 2), ("annee-deux", 1, 2), ("batteries-deux", 2, 2)]:
+    x, y = 122 + int(column * 648), 120 + row * 324
     card = picture(name)
     image.paste(card, (x, y), card)
 image.resize((W * 3 // 4, H * 3 // 4), Image.LANCZOS).save("assets/apercu.webp", lossless=True, method=6)
