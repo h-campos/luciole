@@ -1,5 +1,9 @@
 # Changelog
 
+## Next version
+
+- **Memory**: Luciole no longer keeps old music subscriptions each time another player opens or closes.
+
 ## 1.11.0
 
 - **Five new modules**, off to start with. Turn on the ones you like: each has its own page in the settings.

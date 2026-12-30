@@ -45,8 +45,8 @@ fn run(tx: Sender<Event>, rx: Receiver<Event>, publish: impl Fn(Option<Track>)) 
     let Ok(manager) = Manager::RequestAsync().and_then(|op| op.join()) else { return };
     _ = manager.SessionsChanged(&forward(&tx, || Event::Sessions));
 
-    let mut session = find(&manager, &tx);
-    let mut track = session.as_ref().and_then(read);
+    let mut link = find(&manager).and_then(|s| Link::new(s, &tx));
+    let mut track = link.as_ref().and_then(|l| read(&l.session));
     publish(track.clone());
 
     while let Ok(first) = rx.recv() {
@@ -58,28 +58,30 @@ fn run(tx: Sender<Event>, rx: Receiver<Event>, publish: impl Fn(Option<Track>)) 
         batch.extend(rx.try_iter());
 
         let (mut sessions, mut reload, mut playback, mut level) = (false, false, false, None);
+        let session = link.as_ref().map(|l| &l.session);
         for event in batch {
             match event {
                 Event::Sessions => sessions = true,
                 Event::Track => reload = true,
                 Event::Playback => playback = true,
                 Event::Volume(v) => level = Some(v),
-                Event::Previous => _ = session.as_ref().map(|s| s.TrySkipPreviousAsync()),
-                Event::Toggle => _ = session.as_ref().map(|s| s.TryTogglePlayPauseAsync()),
-                Event::Next => _ = session.as_ref().map(|s| s.TrySkipNextAsync()),
+                Event::Previous => _ = session.map(|s| s.TrySkipPreviousAsync()),
+                Event::Toggle => _ = session.map(|s| s.TryTogglePlayPauseAsync()),
+                Event::Next => _ = session.map(|s| s.TrySkipNextAsync()),
             }
         }
         if let Some(v) = level {
             _ = volume(Some(v));
         }
         if sessions {
-            session = find(&manager, &tx);
+            drop(link.take()); // se désabonne
+            link = find(&manager).and_then(|s| Link::new(s, &tx));
             reload = true;
         }
         if reload {
-            track = session.as_ref().and_then(read);
-        } else if playback && let (Some(s), Some(t)) = (&session, &mut track) {
-            _ = timeline(s, t);
+            track = link.as_ref().and_then(|l| read(&l.session));
+        } else if playback && let (Some(l), Some(t)) = (&link, &mut track) {
+            _ = timeline(&l.session, t);
         }
         if reload || playback {
             publish(track.clone());
@@ -100,12 +102,35 @@ fn is_spotify(name: &str) -> bool {
     name.to_lowercase().contains("spotify")
 }
 
-fn find(manager: &Manager, tx: &Sender<Event>) -> Option<Session> {
-    let session = manager.GetSessions().ok()?.into_iter().find(|s| s.SourceAppUserModelId().is_ok_and(|id| is_spotify(&id.to_string_lossy())))?;
-    _ = session.MediaPropertiesChanged(&forward(tx, || Event::Track));
-    _ = session.PlaybackInfoChanged(&forward(tx, || Event::Playback));
-    _ = session.TimelinePropertiesChanged(&forward(tx, || Event::Playback));
-    Some(session)
+fn find(manager: &Manager) -> Option<Session> {
+    manager.GetSessions().ok()?.into_iter().find(|s| s.SourceAppUserModelId().is_ok_and(|id| is_spotify(&id.to_string_lossy())))
+}
+
+/// Spotify et les signaux auxquels on s'est abonné. Windows signale chaque lecteur qui s'ouvre ou se ferme, même
+/// un autre : sans désabonnement, chacun laisserait trois abonnements de plus en mémoire.
+struct Link {
+    session: Session,
+    signals: [i64; 3],
+}
+
+impl Link {
+    fn new(session: Session, tx: &Sender<Event>) -> Option<Self> {
+        let signals = [
+            session.MediaPropertiesChanged(&forward(tx, || Event::Track)).ok()?,
+            session.PlaybackInfoChanged(&forward(tx, || Event::Playback)).ok()?,
+            session.TimelinePropertiesChanged(&forward(tx, || Event::Playback)).ok()?,
+        ];
+        Some(Self { session, signals })
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        let [track, playback, timeline] = self.signals;
+        _ = self.session.RemoveMediaPropertiesChanged(track);
+        _ = self.session.RemovePlaybackInfoChanged(playback);
+        _ = self.session.RemoveTimelinePropertiesChanged(timeline);
+    }
 }
 
 fn read(session: &Session) -> Option<Track> {
@@ -180,5 +205,50 @@ fn process_name(pid: u32) -> Option<String> {
         _ = CloseHandle(process);
         ok.ok()?;
         String::from_utf16_lossy(&buf[..len as usize]).rsplit('\\').next().map(str::to_owned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut [u64; 9], size: u32) -> i32;
+    }
+
+    /// Retrouver Spotify cent fois ne doit rien laisser derrière. Demande Spotify ouvert.
+    #[test]
+    #[ignore]
+    fn abonnements() {
+        unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let manager = Manager::RequestAsync().and_then(|op| op.join()).unwrap();
+        let (tx, rx) = channel();
+        let mut link = None;
+        for round in 0..12 {
+            match round {
+                0..6 => (0..100).for_each(|_| {
+                    drop(link.take());
+                    link = find(&manager).and_then(|s| Link::new(s, &tx));
+                }),
+                _ => (0..10).for_each(|_| _ = link.as_ref().and_then(|l: &Link| read(&l.session))),
+            }
+            let (mut handles, mut memory) = (0, [0u64; 9]);
+            unsafe {
+                _ = GetProcessHandleCount(GetCurrentProcess(), &mut handles);
+                _ = K32GetProcessMemoryInfo(-1, &mut memory, 72);
+            }
+            println!("{} : {handles} handles, {} Ko, Spotify {}", if round < 6 { "100 abonnements" } else { "10 lectures" }, memory[7] / 1024, link.is_some());
+        }
+        // Avec de la musique en cours, Windows donne la position toutes les quelques secondes.
+        let heard = |what: &str| {
+            rx.try_iter().for_each(drop);
+            std::thread::sleep(Duration::from_secs(10));
+            println!("{what} : {} signaux", rx.try_iter().count());
+        };
+        heard("abonné");
+        drop(link);
+        heard("désabonné");
     }
 }
